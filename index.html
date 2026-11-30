@@ -14,14 +14,14 @@
   html,body { margin:0; height:100%; overflow:hidden; background:var(--paper); }
   body { font-family:"Hiragino Mincho ProN","Yu Mincho",serif; color:var(--ink); }
   body.night { --paper:#000; --ink:#fff; }
-  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+  canvas { position:fixed; left:0; top:0; display:block; touch-action:none; image-rendering:pixelated; }
   #panel { position:fixed; left:16px; bottom:16px; width:min(340px,calc(100vw - 32px));
     background:var(--paper); border:1px solid var(--ink); padding:14px; }
   #panel[hidden] { display:none; }
   label { display:block; font-size:13px; margin-bottom:6px; }
   textarea { width:100%; height:148px; resize:vertical; border:0; padding:0; background:transparent;
     color:inherit; font-family:inherit; font-size:16px; line-height:1.75; }
-  .row { display:flex; gap:12px; align-items:center; margin-top:10px; font-size:13px; }
+  .row { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-top:10px; font-size:13px; }
   .row label { margin:0; display:flex; gap:8px; align-items:center; flex:1; }
   input[type=range] { flex:1; min-width:0; accent-color:var(--red); }
   button { font:inherit; font-size:15px; padding:7px 16px; border:0; background:var(--ink); color:var(--paper); cursor:pointer; }
@@ -35,8 +35,9 @@
   <label for="text">あなたのことば(ひらがな・カタカナ、一行が一場面)</label>
   <textarea id="text" spellcheck="false"></textarea>
   <div class="row">
-    <button id="go" type="submit">はじめる</button>
+    <button id="go" type="submit" style="width:100%">はじめる</button>
     <label>はやさ <input id="bpm" type="range" min="60" max="150" value="92"></label>
+    <label>あらさ <input id="pix" type="range" min="1" max="6" value="2"></label>
   </div>
   <p id="hint">画面を押すと人が集まる。Hキーでこの枠を隠す、Escで止める。</p>
 </form>
@@ -73,11 +74,45 @@ const DEFAULT_TEXT = [
 /* ============ 人物スプライト ============
    頭は球体を1画素ずつ解いて髪/肌/目/口に分類。体は3Dの手足を投影して描き、
    4色に閾値処理して切り絵の縁にする。 */
-const U = 88;                                  // 1単位=88px
-const HEAD = { w:176, h:176, r:66 };
-const BODY = { w:240, h:240, ox:120, oy:156 };
+const U = 44;                                  // 1単位=44px
+const HEAD = { w:88, h:88, r:33 };
+const BODY = { w:120, h:120, ox:60, oy:78 };
+const BOIL = 3, BOIL_FPS = 8;                  // 縁の荒れ方の枚数と差し替え速度
+const ROUGH = { warp:[[8,2.0],[3,1.5]], chip:.13, hole:.010 };  // [粒径px,ずれpx], 縁の欠け率, 肌の虫食い率
 
 function makeCanvas(w,h){ const c=document.createElement('canvas'); c.width=w; c.height=h; return c; }
+
+// 整数座標のハッシュ 0..1
+function hash(x,y,s){ let h=Math.imul(x,374761393)^Math.imul(y,668265263)^Math.imul(s,2147483647);
+  h=Math.imul(h^(h>>>13),1274126177); return ((h^(h>>>16))>>>0)/4294967296; }
+function valueNoise(x,y,cell,s){ const gx=Math.floor(x/cell),gy=Math.floor(y/cell),fx=x/cell-gx,fy=y/cell-gy;
+  return lerp(lerp(hash(gx,gy,s),hash(gx+1,gy,s),fx),lerp(hash(gx,gy+1,s),hash(gx+1,gy+1,s),fx),fy)*2-1; }
+
+// 閾値切り抜き風に荒らす: 輪郭をずらす → 縁を欠けさせる → 肌に穴をあける
+function roughen(src,cw,ch,seed){
+  const w=src.width,h=src.height,sd=src.getContext('2d').getImageData(0,0,w,h).data;
+  const out=makeCanvas(w,h),g=out.getContext('2d'),img=g.createImageData(w,h);
+  const from=new Uint32Array(sd.buffer),mid=new Uint32Array(w*h),to=new Uint32Array(img.data.buffer);
+  const skin=(255<<24|COLOR.skin[2]<<16|COLOR.skin[1]<<8|COLOR.skin[0])>>>0;
+  const shirt=(255<<24|255<<16|255<<8|255)>>>0;
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+    let dx=0,dy=0;
+    ROUGH.warp.forEach(([c,a],i)=>{ dx+=valueNoise(x,y,c,seed*31+i)*a; dy+=valueNoise(x,y,c,seed*31+i+7)*a; });
+    const x0=Math.floor(x/cw)*cw,y0=Math.floor(y/ch)*ch;       // 隣のコマへはみ出さない
+    const X=clamp(Math.round(x+dx),x0,x0+cw-1),Y=clamp(Math.round(y+dy),y0,y0+ch-1);
+    mid[y*w+x]=from[Y*w+X];
+  }
+  const NB=[[2,0],[-2,0],[0,2],[0,-2]];
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+    let c=mid[y*w+x];
+    const inner=x%cw>2&&x%cw<cw-3&&y%ch>2&&y%ch<ch-3, bx=x>>1, by=y>>1;   // 2px単位で欠ける
+    if(inner&&hash(bx,by,seed+101)<ROUGH.chip){ const [nx,ny]=NB[Math.floor(hash(bx,by,seed+202)*4)]; c=mid[(y+ny)*w+x+nx]; }
+    if(c===skin&&hash(bx,by,seed+303)<ROUGH.hole) c=shirt;
+    to[y*w+x]=c;
+  }
+  g.putImageData(img,0,0); return out;
+}
+const variants=(src,cell)=>Array.from({length:BOIL},(_,i)=>roughen(src,cell.w,cell.h,i+1));
 
 function makeHeads(pitch, hot){
   const cv = makeCanvas(HEAD.w*YAWS, HEAD.h), g = cv.getContext('2d');
@@ -158,9 +193,9 @@ function makeBodies(hot){
   g.putImageData(img,0,0); return cv;
 }
 
-const SPR = { body:[makeBodies(false),makeBodies(true)],
-              head:[makeHeads(.80,false),makeHeads(.80,true)],
-              face:[makeHeads(.08,false),makeHeads(.08,true)] };
+const SPR = { body:[false,true].map(h=>variants(makeBodies(h),BODY)),
+              head:[false,true].map(h=>variants(makeHeads(.80,h),HEAD)),
+              face:[false,true].map(h=>variants(makeHeads(.08,h),HEAD)) };
 
 /* ============ 群衆 ============ */
 // 0: 呼びかけられる人(濃いピンク) / 1: 語り手 / 2..: 群衆
@@ -274,8 +309,8 @@ function step(dt){
 
 /* ============ 描画 ============ */
 const canvas=document.getElementById('c'), ctx=canvas.getContext('2d');
-let W=0,H=0,F=0;
-function resize(){ W=canvas.width=innerWidth; H=canvas.height=innerHeight; F=Math.max(W*.62,H*1.05); ctx.imageSmoothingEnabled=false; }
+let W=0,H=0,F=0,PIX=2;                            // PIX: 1ドットの大きさ(CSS px)
+function resize(){ W=canvas.width=Math.ceil(innerWidth/PIX); H=canvas.height=Math.ceil(innerHeight/PIX); canvas.style.width=W*PIX+'px'; canvas.style.height=H*PIX+'px'; F=Math.max(W*.62,H*1.05); ctx.imageSmoothingEnabled=false; }
 addEventListener('resize',resize); resize();
 const CP=Math.cos(BODY_PITCH), SP=Math.sin(BODY_PITCH);
 function project(x,y,z){
@@ -291,6 +326,17 @@ function unproject(px,py){
 }
 function extent(){ return {x:W/2/F*cam.h/SP*1.5+2, z:H/F*cam.h/SP*1.3}; }
 
+// 赤い文字も二値化してから置く
+const GLYPH_MIN=11, glyphCache=new Map();
+function glyphSprite(ch,size){
+  const key=ch+size; let c=glyphCache.get(key); if(c) return c;
+  c=makeCanvas(Math.ceil(size*(ch.length+.5)),Math.ceil(size*1.5));
+  const g=c.getContext('2d',{willReadFrequently:true}); g.font=`${size}px "Hiragino Mincho ProN","Yu Mincho",serif`;
+  g.textAlign='center'; g.textBaseline='middle'; g.fillText(ch,c.width/2,c.height/2);
+  const im=g.getImageData(0,0,c.width,c.height),d=im.data;
+  for(let i=0;i<d.length;i+=4){ d[i+3]=d[i+3]>90?255:0; [d[i],d[i+1],d[i+2]]=COLOR.lip; }
+  g.putImageData(im,0,0); glyphCache.set(key,c); return c;
+}
 function draw(){
   ctx.fillStyle=night?'#000':'#fff'; ctx.fillRect(0,0,W,H);
   const list=[];
@@ -301,15 +347,15 @@ function draw(){
     const p=q.p, hot=q.i===0?1:0, k=q.s/U, hopY=p.hop*q.s*CP;
     const yi=((Math.round(p.yaw/TAU*YAWS)%YAWS)+YAWS)%YAWS, hi=((Math.round(p.head/TAU*YAWS)%YAWS)+YAWS)%YAWS;
     const wi=Math.hypot(p.vx,p.vz)<.3?0:((Math.floor(p.ph/TAU*WALKS)%WALKS)+WALKS)%WALKS;
-    ctx.drawImage(SPR.body[hot],yi*BODY.w,wi*BODY.h,BODY.w,BODY.h,
+    const bo=(Math.floor(simT*BOIL_FPS)+q.i)%BOIL;
+    ctx.drawImage(SPR.body[hot][bo],yi*BODY.w,wi*BODY.h,BODY.w,BODY.h,
       Math.round(q.x-BODY.ox*k),Math.round(q.y-hopY-BODY.oy*k),Math.ceil(BODY.w*k),Math.ceil(BODY.h*k));
-    const at=p.look>.5?SPR.face[hot]:SPR.head[hot], hy=q.y-hopY-1.62*CP*q.s-.16*q.s, bob=Math.abs(Math.sin(p.ph))*.05*q.s;
+    const at=(p.look>.5?SPR.face:SPR.head)[hot][bo], hy=q.y-hopY-1.62*CP*q.s-.16*q.s, bob=Math.abs(Math.sin(p.ph))*.05*q.s;
     ctx.drawImage(at,hi*HEAD.w,0,HEAD.w,HEAD.h,Math.round(q.x-HEAD.w/2*k*.86),Math.round(hy-bob-HEAD.h/2*k*.86),
       Math.ceil(HEAD.w*k*.86),Math.ceil(HEAD.h*k*.86));
   }
-  ctx.fillStyle='#d6173f'; ctx.textAlign='center';
   for(const g of glyphs){ const q=project(g.x,g.y,g.z); if(g.life-g.age<.3&&Math.floor(g.age*16)%2) continue;
-    ctx.font=`${Math.max(15,q.s*g.size)}px "Hiragino Mincho ProN","Yu Mincho",serif`; ctx.fillText(g.ch,q.x,q.y); }
+    const c=glyphSprite(g.ch,Math.round(Math.max(GLYPH_MIN,q.s*g.size))); ctx.drawImage(c,Math.round(q.x-c.width/2),Math.round(q.y-c.height/2)); }
 }
 
 let last=performance.now(), acc=0;
@@ -476,9 +522,10 @@ function load(){ try{ return localStorage.getItem('ichion')||DEFAULT_TEXT; }catc
 $('text').value=load();
 $('text').addEventListener('input',()=>{ try{ localStorage.setItem('ichion',$('text').value); }catch{ /* 保存できなくても動作は続ける */ } });
 $('bpm').addEventListener('input',()=>{ if(run) run.bpm=+$('bpm').value; });
+$('pix').addEventListener('input',()=>{ PIX=+$('pix').value; resize(); draw(); });
 $('panel').addEventListener('submit',e=>{ e.preventDefault(); if(run) stop(); else start(); });
 addEventListener('keydown',e=>{ if(e.key==='Escape') stop(); else if(e.key.toLowerCase()==='h'&&e.target.tagName!=='TEXTAREA') $('panel').hidden=!$('panel').hidden; });
-canvas.addEventListener('pointerdown',e=>{ const q=unproject(e.clientX,e.clientY); if(q){ callPt=q; callT=1.8; } });
+canvas.addEventListener('pointerdown',e=>{ const q=unproject(e.clientX/PIX,e.clientY/PIX); if(q){ callPt=q; callT=1.8; } });
 requestAnimationFrame(frame);
 </script>
 </body>
