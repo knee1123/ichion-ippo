@@ -398,7 +398,7 @@ const parseText=t=>t.split('\n').map(s=>s.trim()).filter(Boolean).map(parseLine)
 /* ============ 音 ============ */
 const TABLA_HZ=293.66;                            // タブラの胴を主音(レ)に合わせる
 const mtof=m=>440*Math.pow(2,(m-69)/12);
-const MASTER=.75, HEADROOM=.8, VOICE_GAIN=1.6, WOW_CENTS=14, PIANO_OFF=9, BOW_GAIN=3.3;
+const MASTER=.75, HEADROOM=.8, VOICE_GAIN=1.6, WOW_CENTS=14, PIANO_OFF=1.5, BOW_GAIN=3.3;
 const FORMANTS={ a:[780,1250,2650],i:[300,2250,3000],u:[340,1250,2350],e:[500,1900,2600],o:[480,850,2500],n:[270,1100,2200] };
 /* ---- 生楽器風の音源を計算で作る(外部サンプル不使用) ---- */
 const SR=44100, BANK_STEP=3, PIANO_LO=33, PIANO_HI=90, BOW_LO=48, BOW_HI=84, BOW_SEC=4;
@@ -408,9 +408,9 @@ function renderPiano(midi){
   const B=3e-4*Math.exp((midi-60)*.055), partials=Math.min(40,Math.floor(9000/f0));
   for(let n=1;n<=partials;n++){
     const fn=n*f0*Math.sqrt(1+B*n*n); if(fn>10000) break;
-    const amp=Math.abs(Math.sin(Math.PI*n*.118))/Math.pow(n,.9)*Math.exp(-fn/2600)*(fn<90?.5:1);
+    const amp=Math.abs(Math.sin(Math.PI*n*.118))/Math.pow(n,.9)*Math.exp(-fn/1900)*(fn<90?.6:1);
     const sg=.35+.0009*f0+.9*Math.pow(fn/1000,1.2);
-    for(const [a,k,c] of [[.62,2.2,2.4],[.30,.5,-2.1],[.2,.85,0]]){        // 調律の甘い古いアップライト
+    for(const [a,k,c] of [[.58,2.0,.9],[.34,.42,-.8],[.22,.8,0]]){          // わずかなうなりだけ残した、整った調律
       const w=TAU*fn*Math.pow(2,c/1200)/SR, rr=Math.exp(-sg*k/SR), c1=2*rr*Math.cos(w), c2=rr*rr;
       let y2=0, y1=amp*a*rr*Math.sin(w);
       for(let i=1;i<N;i++){ out[i]+=y1; const y=c1*y1-c2*y2; y2=y1; y1=y; }
@@ -420,7 +420,7 @@ function renderPiano(midi){
   let lp=0; const thump=Math.floor(.09*SR), fade=Math.floor(.08*SR);
   for(let i=0;i<N;i++){
     let x=out[i]/peak*.8; if(i<90) x*=i/90;
-    if(i<thump){ lp+=(Math.random()*2-1-lp)*.06; x+=lp*.55*Math.exp(-i/SR*55); }
+    if(i<thump){ lp+=(Math.random()*2-1-lp)*.06; x+=lp*.3*Math.exp(-i/SR*55); }
     out[i]=x*Math.min(1,(N-i)/fade);
   }
   return out;
@@ -462,8 +462,7 @@ class Synth {
     const len=ac.sampleRate, b=ac.createBuffer(1,len,ac.sampleRate), d=b.getChannelData(0);
     for(let i=0;i<len;i++) d[i]=Math.random()*2-1; this.noiseBuf=b;
     // 古いテープのような音程の揺れ(弦・持続音が共有)
-    this.wow=ac.createGain(); this.wow.gain.value=WOW_CENTS; const wl=ac.createOscillator(); wl.frequency.value=.37; wl.connect(this.wow); wl.start();
-    this.wowSoft=ac.createGain(); this.wowSoft.gain.value=WOW_CENTS*.35; wl.connect(this.wowSoft); this.bufs=new Map();
+    this.wow=ac.createGain(); this.wow.gain.value=WOW_CENTS; const wl=ac.createOscillator(); wl.frequency.value=.37; wl.connect(this.wow); wl.start(); this.bufs=new Map();
     // 声の音源: 高次ほど弱い倍音列
     const im=new Float32Array(48); for(let i=1;i<im.length;i++) im[i]=1/Math.pow(i,1.15);
     this.glottal=ac.createPeriodicWave(new Float32Array(48),im);
@@ -529,16 +528,17 @@ class Synth {
   }
   sample(kind,base){ const k=kind+base; let b=this.bufs.get(k); if(b) return b; const d=bank[kind].get(base);
     b=this.ac.createBuffer(1,d.length,SR); b.copyToChannel(d,0); this.bufs.set(k,b); return b; }
-  // 古いアップライトピアノ。強く弾くほど明るく、音ごとに決まった狂いがある
+  // フェルトをはさんだような柔らかいピアノ。強く弾くほど少し明るくなる
   piano(t,midi,v,dur){
     const ac=this.ac, base=nearest(midi,PIANO_LO,PIANO_HI), src=ac.createBufferSource(), lp=ac.createBiquadFilter(), g=ac.createGain();
     const off=((midi*7919)%13-6)*PIANO_OFF/6, on=Math.max(t+rnd(-.006,.012),0), end=on+dur;
-    src.buffer=this.sample('piano',base); src.playbackRate.value=Math.pow(2,(midi-base+off/100)/12); if(src.detune) this.wowSoft.connect(src.detune);
-    lp.type='lowpass'; lp.frequency.value=700+v*5200; lp.Q.value=.3;
-    g.gain.setValueAtTime(v,on); g.gain.setValueAtTime(v,end); g.gain.setTargetAtTime(0,end,.14);
-    src.connect(lp).connect(g); g.connect(this.bus(clamp(Math.round((midi-62)/8)*.12,-.36,.36)));
+    src.buffer=this.sample('piano',base); src.playbackRate.value=Math.pow(2,(midi-base+off/100)/12);
+    lp.type='lowpass'; lp.frequency.value=700+v*3000; lp.Q.value=.2;
+    const warm=ac.createBiquadFilter(); warm.type='peaking'; warm.frequency.value=240; warm.Q.value=.7; warm.gain.value=3;
+    g.gain.setValueAtTime(v,on); g.gain.setValueAtTime(v,end); g.gain.setTargetAtTime(0,end,.28);
+    src.connect(lp).connect(warm).connect(g); g.connect(this.bus(clamp(Math.round((midi-62)/8)*.12,-.36,.36)));
     const wet=ac.createGain(); wet.gain.value=.4; g.connect(wet).connect(this.send);
-    src.start(on); src.stop(end+1);
+    src.start(on); src.stop(end+1.8);
   }
   bowed(kind,t,dur,midi,detune,fromMidi){
     const base=nearest(midi,BOW_LO,BOW_HI), src=this.ac.createBufferSource(), rate=n=>Math.pow(2,(n-base+detune/100)/12);
@@ -577,16 +577,20 @@ const STEPS=16, BEATS=4;
 const C={ Open:{b:38,n:[50,57]},Dm:{b:38,n:[57,62,65]},Bb:{b:38,n:[58,62,65,69]},Gm:{b:38,n:[58,62,64,67]},A:{b:38,n:[57,61,64,70]},
   AC:{b:37,n:[57,61,65]},FC:{b:36,n:[57,60,65]},Bo:{b:35,n:[57,62,65]} };
 const SONG={
-  intro:{ chords:[C.Open,C.Open,C.Open,C.Open], lv:{pad:.06,vln:.03,box:0,bass:0,drone:.05,dirt:0,pno:.85}, song:null, vln:[[],[],[57],[58,57]],
-    pno:[[[0,62],[6,69]],[[4,70]],[[0,62],[6,69],[10,68]],[[0,50],[4,63]]] },
-  verse:{ chords:[C.Dm,C.Bb,C.Gm,C.A], lv:{pad:.13,vln:.06,box:.03,bass:.04,drone:.05,dirt:.05,pno:.68}, song:null, vln:[[69,70],[69,65],[67,68],[69,61]],
-    pno:[[[0,74],[6,76],[8,77],[12,76]],[[0,74],[8,70],[14,69]],[[0,70],[6,69],[8,67],[12,68]],[[0,69],[8,73],[12,70]]] },
-  chorus:{ chords:[C.Dm,C.AC,C.FC,C.Bo], lv:{pad:.21,vln:.085,box:.04,bass:.07,drone:.05,dirt:.11,pno:.72},   // 半音ずつ沈む低音
+  intro:{ chords:[C.Open,C.Open,C.Open,C.Open], lv:{pad:.06,vln:.03,box:0,bass:0,drone:.05,dirt:0,pno:.72}, song:null, vln:[[],[],[57],[58,57]],
+    pch:[{b:50,n:[57,60,65]},{b:46,n:[57,62,65]},{b:45,n:[60,65,69]},{b:48,n:[55,62,64]}],
+    pno:[[[4,69],[8,72],[12,69]],[[0,69],[8,65]],[[4,67],[8,69],[12,72]],[[0,67],[8,64]]] },
+  verse:{ chords:[C.Dm,C.Bb,C.Gm,C.A], lv:{pad:.13,vln:.06,box:.03,bass:.04,drone:.05,dirt:.05,pno:.62}, song:null, vln:[[69,70],[69,65],[67,68],[69,61]],
+    pch:[{b:38,n:[57,60,64,65]},{b:46,n:[53,57,60,62]},{b:43,n:[53,57,58,62]},{b:45,n:[52,55,61,64]}],
+    pno:[[[0,69],[4,72],[6,74],[8,72],[12,69]],[[0,70],[4,72],[6,74],[8,77],[14,76]],[[0,74],[4,72],[8,70],[12,69]],[[0,67],[4,69],[8,73],[12,76]]] },
+  chorus:{ chords:[C.Dm,C.AC,C.FC,C.Bo], lv:{pad:.21,vln:.085,box:.04,bass:.07,drone:.05,dirt:.11,pno:.65},   // 半音ずつ沈む低音
     song:[[69,69,70,69,67,69,65,64],[64,65,64,61,61,64,65,64],[65,65,69,67,65,64,65,62],[62,62,64,65,62,61,62,62]],
     vln:[[81,82,81,77],[76,77,76,73],[77,81,79,77],[74,77,76,74]],
-    pno:[[[0,81],[3,82],[6,81],[8,77],[12,76]],[[0,76],[6,77],[8,73]],[[0,77],[4,81],[8,79],[12,77]],[[0,74],[4,77],[8,76],[12,74]]] },
+    pch:[{b:38,n:[53,57,60,64]},{b:37,n:[53,57,61,65]},{b:36,n:[53,57,60,64]},{b:35,n:[53,55,57,62]}],
+    pno:[[[0,81],[4,77],[6,79],[8,81],[12,84]],[[0,81],[6,77],[8,76],[12,77]],[[0,84],[4,81],[8,79],[12,77]],[[0,79],[4,77],[8,74],[12,77]]] },
   end:{ chords:[C.Dm,C.Bb,C.A,C.Open], lv:{pad:.07,vln:.05,box:.05,bass:0,drone:.05,dirt:.08,pno:.8}, song:null, vln:[[69],[70],[69,68],[62]],
-    pno:[[[0,74],[8,77]],[[0,77],[8,74]],[[0,73],[8,70]],[[0,62],[0,69],[8,63]]] }
+    pch:[{b:38,n:[57,60,65]},{b:46,n:[53,57,62]},{b:45,n:[55,61,64]},{b:38,n:[57,62,66]}],     // 最後だけ長調
+    pno:[[[0,77],[8,76]],[[0,74],[8,72]],[[0,73],[8,76]],[[0,74],[8,78]]] }
 };
 const ROLL=[0,1,2,3,2,1,2];
 const BOX_NOTES=[74,77,76,69,73], BOX_EVERY=7;           // 4拍子に7の周期をぶつけ、ずれ続けさせる
@@ -598,11 +602,12 @@ function playBar(sec,bar,t,step){
   const k=bar%sec.chords.length, ch=sec.chords[k], lv=sec.lv, len=step*STEPS;
   synth.drone(t,len,lv.drone,lv.dirt); synth.strings(t,len,ch.n,lv.pad);
   sec.vln[k].forEach((n,i,a)=>{ const d=len/a.length; synth.violin(t+i*d,d*.98,n,lv.vln,i?a[i-1]:run.vln); run.vln=n; });
-  // ピアノ: 右手の旋律 + 左手の分散和音(サビはオクターブで厚く)
-  const rh=sec.pno[k], full=sec===SONG.chorus, roll=sec===SONG.verse||full;
-  rh.forEach(([q,n],i)=>{ const next=rh.slice(i+1).find(x=>x[0]>q), d=((next?next[0]:STEPS)-q)*step; synth.piano(t+q*step,n,lv.pno,d+.1); if(full) synth.piano(t+q*step,n-12,lv.pno*.6,d+.1); });
-  if(roll){ synth.piano(t,ch.b,lv.pno*.75,len*.95); if(full) synth.piano(t,ch.b+12,lv.pno*.5,len*.95);
-    for(let q=2,i=0;q<STEPS;q+=2,i++) synth.piano(t+q*step,ch.n[ROLL[i%ROLL.length]%ch.n.length],lv.pno*(q%8?.32:.45),step*5); }
+  // ピアノ: 右手が歌い、左手はペダルを踏んだまま和音をほどく(裏の不穏な和音とは別に、温かい和音を持つ)
+  const rh=sec.pno[k], pc=sec.pch[k], full=sec===SONG.chorus, pulse=full||sec===SONG.verse?2:4;
+  rh.forEach(([q,n],i)=>{ const next=rh[i+1], d=((next?next[0]:STEPS)-q)*step, swell=.82+.18*Math.sin(Math.PI*(q+2)/STEPS);   // 小節の真ん中へ向けてふくらむ
+    synth.piano(t+q*step,n,lv.pno*swell,d+.35); if(full) synth.piano(t+q*step,n-12,lv.pno*.5*swell,d+.35); });
+  synth.piano(t,pc.b,lv.pno*.62,len); if(full) synth.piano(t,pc.b+12,lv.pno*.4,len);
+  for(let q=pulse,i=0;q<STEPS;q+=pulse,i++) synth.piano(t+q*step,pc.n[ROLL[i%ROLL.length]%pc.n.length],lv.pno*(q%8?.3:.4),len-q*step+.2);
   if(lv.bass) synth.bass(t,len*.9,ch.b,lv.bass);
   for(let q=0;q<STEPS;q++){ const n=bar*STEPS+q; if(lv.box&&n%BOX_EVERY===0) synth.box(t+q*step,BOX_NOTES[n/BOX_EVERY%BOX_NOTES.length],lv.box); }
 }
