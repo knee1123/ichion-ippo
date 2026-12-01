@@ -48,7 +48,8 @@
 const COLOR = { hair:[0,0,0], shirt:[255,255,255], skin:[255,158,178], hot:[255,52,116], lip:[214,23,63] };
 const MAX_PEOPLE = 640;
 const FPS = 24;                 // コマ撮り風の刻み
-const YAWS = 16, WALKS = 6;     // スプライトの向き・歩行コマ数
+const YAWS = 16, HEAD_YAWS = 24, WALKS = 8;   // 体の向き・頭の向き・歩行コマ数
+const POSE_IDLE = WALKS, POSE_JUMP = WALKS+1, POSES = WALKS+2;
 const BODY_PITCH = 0.82;        // 俯瞰角(rad)
 const TAU = Math.PI * 2;
 const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
@@ -71,16 +72,21 @@ const DEFAULT_TEXT = [
   'あなたが'
 ].join('\n');
 
-/* ============ 人物スプライト ============
-   頭は球体を1画素ずつ解いて髪/肌/目/口に分類。体は3Dの手足を投影して描き、
-   4色に閾値処理して切り絵の縁にする。 */
-const U = 44;                                  // 1単位=44px
-const HEAD = { w:88, h:88, r:33 };
-const BODY = { w:120, h:120, ox:60, oy:78 };
-const BOIL = 3, BOIL_FPS = 8;                  // 縁の荒れ方の枚数と差し替え速度
-const ROUGH = { warp:[[8,2.0],[3,1.5]], chip:.13, hole:.010 };  // [粒径px,ずれpx], 縁の欠け率, 肌の虫食い率
+/* ============ 人物モデル ============
+   頭: 頭蓋・顎・鼻・耳・髪の楕円体と視線の交点を1画素ずつ解き、顔の部品を塗り分ける。
+   体: 関節角から手足を組み、先細りの筒として奥行きつきで刻印する。
+   どちらも4色だけで塗り、最後に縁を荒らして切り抜き写真のようにする。 */
+const U = 52;                                   // 1単位=52px
+const HEAD = { w:128, h:128, r:40 };
+const BODY = { w:124, h:142, ox:62, oy:106 };
+const TALL = 1.16;                              // 俯瞰で縮んで見えるぶん体を伸ばす
+const HEAD_SIZE = .51, HEAD_Y = 1.66;           // 頭の半径と中心の高さ(単位)
+const BOIL = 3, BOIL_FPS = 8;                   // 縁の荒れ方の枚数と差し替え速度
+const ROUGH = { body:{warp:[[8,1.5],[3,.9]],chip:.10,hole:.008}, head:{warp:[[9,1.3],[3,.6]],chip:.05,hole:.003} };  // [粒径px,ずれpx], 欠け率, 肌の虫食い率
 
 function makeCanvas(w,h){ const c=document.createElement('canvas'); c.width=w; c.height=h; return c; }
+const pack=c=>((255<<24)|(c[2]<<16)|(c[1]<<8)|c[0])>>>0;
+const INK=Object.fromEntries(Object.entries(COLOR).map(([k,c])=>[k,pack(c)]));
 
 // 整数座標のハッシュ 0..1
 function hash(x,y,s){ let h=Math.imul(x,374761393)^Math.imul(y,668265263)^Math.imul(s,2147483647);
@@ -88,119 +94,150 @@ function hash(x,y,s){ let h=Math.imul(x,374761393)^Math.imul(y,668265263)^Math.i
 function valueNoise(x,y,cell,s){ const gx=Math.floor(x/cell),gy=Math.floor(y/cell),fx=x/cell-gx,fy=y/cell-gy;
   return lerp(lerp(hash(gx,gy,s),hash(gx+1,gy,s),fx),lerp(hash(gx,gy+1,s),hash(gx+1,gy+1,s),fx),fy)*2-1; }
 
+// 荒らし用のノイズを一枚だけ作って使い回す
+const TILE=256, tiles=new Map();
+function noiseTile(rough,seed){
+  const key=JSON.stringify(rough)+seed; let t=tiles.get(key); if(t) return t;
+  t={dx:new Int8Array(TILE*TILE),dy:new Int8Array(TILE*TILE),chip:new Uint8Array(TILE*TILE),hole:new Uint8Array(TILE*TILE)};
+  for(let y=0;y<TILE;y++) for(let x=0;x<TILE;x++){ const k=y*TILE+x; let dx=0,dy=0;
+    rough.warp.forEach(([c,a],i)=>{ dx+=valueNoise(x,y,c,seed*31+i)*a; dy+=valueNoise(x,y,c,seed*31+i+7)*a; });
+    t.dx[k]=Math.round(dx); t.dy[k]=Math.round(dy);
+    const bx=x>>1,by=y>>1; t.chip[k]=hash(bx,by,seed+101)<rough.chip?1+Math.floor(hash(bx,by,seed+202)*4):0; t.hole[k]=hash(bx,by,seed+303)<rough.hole?1:0; }
+  tiles.set(key,t); return t;
+}
 // 閾値切り抜き風に荒らす: 輪郭をずらす → 縁を欠けさせる → 肌に穴をあける
-function roughen(src,cw,ch,seed){
-  const w=src.width,h=src.height,sd=src.getContext('2d').getImageData(0,0,w,h).data;
-  const out=makeCanvas(w,h),g=out.getContext('2d'),img=g.createImageData(w,h);
-  const from=new Uint32Array(sd.buffer),mid=new Uint32Array(w*h),to=new Uint32Array(img.data.buffer);
-  const skin=(255<<24|COLOR.skin[2]<<16|COLOR.skin[1]<<8|COLOR.skin[0])>>>0;
-  const shirt=(255<<24|255<<16|255<<8|255)>>>0;
-  for(let y=0;y<h;y++) for(let x=0;x<w;x++){
-    let dx=0,dy=0;
-    ROUGH.warp.forEach(([c,a],i)=>{ dx+=valueNoise(x,y,c,seed*31+i)*a; dy+=valueNoise(x,y,c,seed*31+i+7)*a; });
-    const x0=Math.floor(x/cw)*cw,y0=Math.floor(y/ch)*ch;       // 隣のコマへはみ出さない
-    const X=clamp(Math.round(x+dx),x0,x0+cw-1),Y=clamp(Math.round(y+dy),y0,y0+ch-1);
-    mid[y*w+x]=from[Y*w+X];
-  }
-  const NB=[[2,0],[-2,0],[0,2],[0,-2]];
-  for(let y=0;y<h;y++) for(let x=0;x<w;x++){
-    let c=mid[y*w+x];
-    const inner=x%cw>2&&x%cw<cw-3&&y%ch>2&&y%ch<ch-3, bx=x>>1, by=y>>1;   // 2px単位で欠ける
-    if(inner&&hash(bx,by,seed+101)<ROUGH.chip){ const [nx,ny]=NB[Math.floor(hash(bx,by,seed+202)*4)]; c=mid[(y+ny)*w+x+nx]; }
-    if(c===skin&&hash(bx,by,seed+303)<ROUGH.hole) c=shirt;
-    to[y*w+x]=c;
+const CHIP_DIR=[[2,0],[-2,0],[0,2],[0,-2]];
+function roughen(from,w,h,cw,ch,seed,rough){
+  const out=makeCanvas(w,h),g=out.getContext('2d'),img=g.createImageData(w,h),to=new Uint32Array(img.data.buffer),mid=new Uint32Array(cw*ch),t=noiseTile(rough,seed);
+  for(let y0=0;y0<h;y0+=ch) for(let x0=0;x0<w;x0+=cw){
+    const sx=(x0/cw*37)|0, sy=(y0/ch*53)|0, at=(x,y)=>((y+sy)&(TILE-1))*TILE+((x+sx)&(TILE-1));
+    for(let y=0;y<ch;y++) for(let x=0;x<cw;x++){ const k=at(x,y), X=clamp(x+t.dx[k],0,cw-1), Y=clamp(y+t.dy[k],0,ch-1); mid[y*cw+x]=from[(y0+Y)*w+x0+X]; }
+    for(let y=0;y<ch;y++) for(let x=0;x<cw;x++){ const k=at(x,y); let c=mid[y*cw+x];
+      if(t.chip[k]&&x>2&&y>2&&x<cw-3&&y<ch-3){ const [a,b]=CHIP_DIR[t.chip[k]-1]; c=mid[(y+b)*cw+x+a]; }
+      if(c===INK.skin&&t.hole[k]) c=INK.shirt;
+      to[(y0+y)*w+x0+x]=c; }
   }
   g.putImageData(img,0,0); return out;
 }
-const variants=(src,cell)=>Array.from({length:BOIL},(_,i)=>roughen(src,cell.w,cell.h,i+1));
+const variants=(px,w,h,cell,rough)=>Array.from({length:BOIL},(_,i)=>roughen(px,w,h,cell.w,cell.h,i+1,rough));
 
-function makeHeads(pitch, hot){
-  const cv = makeCanvas(HEAD.w*YAWS, HEAD.h), g = cv.getContext('2d');
-  const img = g.createImageData(cv.width, cv.height);
-  const cp = Math.cos(pitch), sp = Math.sin(pitch);
-  for (let k=0;k<YAWS;k++){
-    const yaw = k/YAWS*TAU, cy=Math.cos(yaw), sy=Math.sin(yaw);
-    // 結び髪(濃いピンクの人)と頭頂の房を追加球で表す。座標は頭ローカル
-    const buns = hot ? [[ .95,.42,-.15,.42],[-.95,.42,-.15,.42]] : [[.12,1.0,-.1,.16]];
-    const balls = [[0,0,0,1,0]].concat(buns.map(b=>[b[0],b[1],b[2],b[3],1]));
-    for (let py=0;py<HEAD.h;py++) for (let px=0;px<HEAD.w;px++){
-      const ang = Math.atan2(py-HEAD.h/2, px-HEAD.w/2);
-      const wob = 1 + .025*Math.sin(ang*7+k) + .018*Math.sin(ang*13+k*2.3);
-      const X=(px-HEAD.w/2)/HEAD.r/wob, Y=-(py-HEAD.h/2)/HEAD.r/wob;
-      let best=-9, col=null;
-      for (const [bx,by,bz,br,isBun] of balls){
-        // 中心をビュー座標へ: ヨー → ピッチ
-        const rx= bx*cy+bz*sy, rz=-bx*sy+bz*cy;
-        const vx=rx, vy=by*cp-rz*sp, vz=by*sp+rz*cp;
-        const dx=X-vx, dy=(Y-vy)/(isBun?1:1.06), q=br*br-dx*dx-dy*dy;
-        if(q<0) continue;
-        const nz=Math.sqrt(q), z=vz+nz; if(z<best) continue; best=z;
-        if(isBun){ col=COLOR.hair; continue; }
-        // 逆回転して頭ローカルへ
-        const hy=dy*cp+nz*sp, hz0=-dy*sp+nz*cp;
-        const lx=dx*cy-hz0*sy, lz=dx*sy+hz0*cy, ly=hy;
-        col = COLOR.hair;
-        const fringe = .30 + .10*Math.sin(lx*9);
-        if (lz>.22 && ly<fringe && Math.abs(lx)<.86){
-          col = hot?COLOR.hot:COLOR.skin;
-          const ex=Math.abs(lx)-.36;
-          if ((ex*ex)/.018+((ly+.02)*(ly+.02))/.008<1) col=COLOR.hair;
-          if (ly<-.40&&ly>-.54&&Math.abs(lx)<.19-Math.abs(ly+.47)) col=hot?COLOR.shirt:COLOR.lip;
-        } else if (ly<-.72) col = hot?COLOR.hot:COLOR.skin;
-      }
-      if(col){ const o=((py*cv.width)+(k*HEAD.w+px))*4;
-        img.data[o]=col[0]; img.data[o+1]=col[1]; img.data[o+2]=col[2]; img.data[o+3]=255; }
+/* ---- 頭 ---- */
+// 楕円体 [中心x,y,z, 半径x,y,z]。座標は頭ローカル(x右 y上 z正面、頭の高さの半分≒1)
+const SKULL=[0,.14,-.02,.80,.86,.88], JAW=[0,-.36,.14,.60,.66,.62], NOSE=[0,-.16,.76,.10,.17,.16];
+const EARS=[[-.80,-.10,-.04,.12,.21,.16],[.80,-.10,-.04,.12,.21,.16]];
+const inEllipse=(x,y,cx,cy,rx,ry)=>((x-cx)/rx)**2+((y-cy)/ry)**2<1;
+// 髪型: cap=かぶせる楕円体, extra=追加の房, line(x)=生え際の高さ, side(y)=顔の窓の半幅
+const HAIRS=[
+  { cap:[0,.20,-.05,.90,.92,.96], extra:[[-.42,.86,.30,.42,.24,.40]],                        // 分け目のある短髪
+    line:x=>x<.34?.30+.34*(x+.8)/1.14:.60-.55*(x-.34), side:y=>y>-.05?.70:.86 },
+  { cap:[0,.18,-.06,.96,.94,1.00], extra:[[.06,1.06,-.12,.16,.16,.16]],                      // 眉にかかる丸い髪(てっぺんに跳ね毛)
+    line:x=>.17+.05*Math.sin(x*11)+.03*Math.sin(x*23), side:y=>y>-.2?.66:.84 },
+  { cap:[0,.16,-.06,.96,.96,1.00], extra:[[-.72,-.42,-.06,.30,.56,.52],[.72,-.42,-.06,.30,.56,.52],[0,-.40,-.46,.82,.60,.50]],   // おかっぱ
+    line:x=>.24+.03*Math.sin(x*17), side:y=>.60-.04*y },
+  { cap:[0,.22,-.08,.85,.85,.92], extra:[], line:x=>.52-.16*x*x+.03*Math.sin(x*19), side:y=>y>.1?.72:.88 },   // 刈り上げ
+];
+// 襟足: もみあげから後ろへ斜めに下がり、うなじの真ん中が少し長い
+const nape=(x,z)=>lerp(-.14,-.60,clamp((.25-z)/.75,0,1))+.10*x*x+.02*Math.sin(x*21+z*17);
+const HAIR_HOT={ cap:[0,.18,-.06,.92,.92,.96], extra:[[.98,.46,-.14,.40,.40,.40],[-.98,.46,-.14,.40,.40,.40]],   // 真ん中分けのお団子
+  line:x=>.62-.55*Math.abs(x), side:y=>.72 };
+
+// 顔の部品。x,yは正面から見た位置。左右でわずかに違う
+function faceInk(x,y,z,hot){
+  const skin=hot?INK.hot:INK.skin;
+  if(z<.12) return skin;
+  const sd=x<0?-1:1, ax=Math.abs(x), ex=ax-(sd<0?.335:.325), ey=y-(sd<0?-.035:-.02);
+  // 眉: 眉頭が太く、外へ細く下がる
+  const bx=(ax-.17)/.34; if(bx>0&&bx<1){ const by=.155+.07*Math.sin(bx*2.4)+(sd<0?.012:0); if(Math.abs(y-by)<.052*(1-.6*bx)) return INK.hair; }
+  // 目: 白目 → 瞳、上まぶたの線
+  const lid=.088-.75*ex*ex, low=-.066+.55*ex*ex;
+  if(Math.abs(ex)<.185){
+    if(ey<lid+.034&&ey>lid-.022) return INK.hair;
+    if(ey<lid&&ey>low){ return inEllipse(ex,ey,-.01*sd,.012,.074,.092)?INK.hair:INK.shirt; }
+  }
+  // 鼻の影と口
+  if(z>.5&&y<-.265&&y>-.305&&x>-.075&&x<.095) return hot?INK.lip:INK.hair;
+  const mw=.185, my=y+.505-.10*x*x*(sd<0?1:1.3); if(ax<mw){ const t=1-(ax/mw)**2, up=.046*t*(1-.35*Math.exp(-x*x/.002)), dn=.062*t; if(my<up&&my>-dn) return Math.abs(my-.002)<.010?INK.hair:(hot?INK.shirt:INK.lip); }
+  return skin;
+}
+function makeHeads(pitch,hair,hot){
+  const w=HEAD.w*HEAD_YAWS,h=HEAD.h,px=new Uint32Array(w*h),cp=Math.cos(pitch),sp=Math.sin(pitch);
+  const skinParts=[SKULL,JAW,NOSE,...EARS], hairParts=[hair.cap,...hair.extra];
+  for(let k=0;k<HEAD_YAWS;k++){
+    const yaw=k/HEAD_YAWS*TAU,cy=Math.cos(yaw),sy=Math.sin(yaw);
+    // 視線方向(手前→奥)と画面軸を頭ローカルで表す
+    const toLocal=(vx,vy,vz)=>{ const y=vy*cp+vz*sp, rz=-vy*sp+vz*cp; return [vx*cy-rz*sy,y,vx*sy+rz*cy]; };
+    const d=toLocal(0,0,-1), ax=toLocal(1,0,0), ay=toLocal(0,1,0), org=toLocal(0,0,3);
+    for(let py=0;py<h;py++) for(let qx=0;qx<HEAD.w;qx++){
+      const X=(qx+.5-HEAD.w/2)/HEAD.r, Y=-(py+.5-h/2)/HEAD.r, ox=org[0]+ax[0]*X+ay[0]*Y, oy=org[1]+ax[1]*X+ay[1]*Y, oz=org[2]+ax[2]*X+ay[2]*Y;
+      let best=1e9,ink=0;
+      const hit=e=>{ const a=(ox-e[0])/e[3],b=(oy-e[1])/e[4],c=(oz-e[2])/e[5],u=d[0]/e[3],v=d[1]/e[4],z=d[2]/e[5],A=u*u+v*v+z*z,B=a*u+b*v+c*z,D=B*B-A*(a*a+b*b+c*c-1); return D<0?-1:(-B-Math.sqrt(D))/A; };
+      for(let i=0;i<skinParts.length;i++){ const t=hit(skinParts[i]); if(t<0||t>=best) continue; best=t; const x=ox+d[0]*t,y=oy+d[1]*t,z=oz+d[2]*t; ink=i<3?faceInk(x,y,z,hot):(hot?INK.hot:INK.skin); }
+      for(let i=0;i<hairParts.length;i++){ const t=hit(hairParts[i]); if(t<0||t>=best) continue; const x=ox+d[0]*t,y=oy+d[1]*t,z=oz+d[2]*t;
+        if(i===0&&((z>.05&&y<hair.line(x)&&Math.abs(x)<hair.side(y))||y<nape(x,z))) continue;   // 顔の窓と襟足は肌を見せる
+        best=t; ink=INK.hair; }
+      if(ink) px[py*w+k*HEAD.w+qx]=ink;
     }
   }
-  g.putImageData(img,0,0); return cv;
+  return variants(px,w,h,HEAD,ROUGH.head);
 }
 
-function makeBodies(hot){
-  const cv=makeCanvas(BODY.w*YAWS, BODY.h*WALKS), g=cv.getContext('2d',{willReadFrequently:true});
-  const css=c=>`rgb(${c})`, cp=Math.cos(BODY_PITCH), sp=Math.sin(BODY_PITCH);
-  const skin=hot?COLOR.hot:COLOR.skin;
-  g.lineCap='round'; g.lineJoin='round';
-  for(let w=0;w<WALKS;w++) for(let k=0;k<YAWS;k++){
-    const yaw=k/YAWS*TAU, cy=Math.cos(yaw), sy=Math.sin(yaw), s=Math.sin(w/WALKS*TAU);
-    const ox=k*BODY.w+BODY.ox, oy=w*BODY.h+BODY.oy;
-    const P=(x,y,z)=>{ const rx=x*cy+z*sy, rz=-x*sy+z*cy; return [ox+rx*U, oy-(y*cp-rz*sp)*U, rz]; };
-    const parts=[];
-    const limb=(a,b,c,wd,col)=>parts.push({z:(a[2]+c[2])/2,f(){ g.strokeStyle=css(col); g.lineWidth=wd*U;
-      g.beginPath(); g.moveTo(a[0],a[1]); g.quadraticCurveTo(b[0],b[1],c[0],c[1]); g.stroke(); }});
-    for(const side of [-1,1]){
-      const sw=s*side;
-      const foot=P(.17*side, Math.max(0,-sw*.1), sw*.42), hip=P(.15*side,.62,0), knee=P(.17*side,.34,sw*.3);
-      limb(hip,knee,foot,.13,skin);
-      const toe=P(.18*side,.02,sw*.42+.16);
-      limb(foot,foot,toe,.17,hot?COLOR.hot:COLOR.hair);
-      limb(hip,hip,P(.17*side,.40,sw*.24),.27,hot?COLOR.hot:COLOR.hair);
-      const sh=P(.30*side,1.0,0), hand=P(.50*side,.62+Math.abs(sw)*.12,-sw*.5);
-      limb(sh,P(.55*side,.8,-sw*.2),hand,.12,skin);
-      limb(sh,sh,P(.40*side,.88,-sw*.1),.2,hot?COLOR.hot:COLOR.shirt);
+/* ---- 体 ---- */
+const CLOTHES=[{sleeve:.55,legs:'shorts'},{sleeve:1.6,legs:'trousers'},{sleeve:.5,legs:'skirt'}], CLOTH_HOT={sleeve:.45,legs:'skirt',hot:true};
+const add=(p,len,a,side=0)=>[p[0]+side,p[1]-len*Math.cos(a),p[2]+len*Math.sin(a)];
+// 関節の位置。row: 0..WALKS-1=歩行, それ以降=立ち・跳び
+function pose(row){
+  const idle=row===POSE_IDLE, jump=row===POSE_JUMP, ph=row/WALKS*TAU, limbs=[];
+  for(const side of [-1,1]){
+    const p=ph+(side>0?Math.PI:0);
+    const hipA=jump?.5+.12*side:idle?.02*side:.52*Math.sin(p), knee=jump?1.0:idle?.04:.12+.95*Math.max(0,Math.cos(p));
+    const armA=jump?.9:idle?.06:-.50*Math.sin(p), elbow=jump?.9:idle?.18:.38+.2*Math.max(0,-Math.sin(p));
+    const hip=[.115*side,.62,0], kn=add(hip,.30,hipA,.01*side), an=add(kn,.28,hipA-knee);
+    const sh=[.245*side,.98,.02], el=add(sh,.23,armA,(jump?.16:.055)*side), hand=add(el,.22,armA+elbow,(jump?.10:.0)*side);
+    limbs.push({side,hip,kn,an,toe:[an[0]+.02*side,an[1]-.015,an[2]+.15],sh,el,hand});
+  }
+  const ground=Math.min(...limbs.map(l=>l.an[1]))-.05, lift=p=>[p[0],p[1]-ground,p[2]];        // 低いほうの足を地面につける
+  return {limbs:limbs.map(l=>Object.fromEntries(Object.entries(l).map(([k,v])=>[k,Array.isArray(v)?lift(v):v]))),y:-ground,lean:idle?0:jump?.02:.05};
+}
+function makeBodies(cloth){
+  const w=BODY.w*YAWS,h=BODY.h*POSES,px=new Uint32Array(w*h),zb=new Float32Array(w*h).fill(-1e9),cp=Math.cos(BODY_PITCH),sp=Math.sin(BODY_PITCH);
+  const hot=cloth.hot, skin=hot?INK.hot:INK.skin, shirt=hot?INK.hot:INK.shirt, dark=hot?INK.hot:INK.hair;
+  for(let row=0;row<POSES;row++){ const ps=pose(row); for(let k=0;k<YAWS;k++){
+    const yaw=k/YAWS*TAU,cy=Math.cos(yaw),sy=Math.sin(yaw),cx0=k*BODY.w,cy0=row*BODY.h;
+    const ball=(x,y0,z,rad,ink)=>{ const y=y0*TALL, rx=x*cy+z*sy,rz=-x*sy+z*cy,sx=BODY.ox+rx*U,syy=BODY.oy-(y*cp-rz*sp)*U,vz=(y*sp+rz*cp)*U,R=rad*U;
+      for(let yy=Math.max(1,Math.ceil(syy-R));yy<=Math.min(BODY.h-2,syy+R);yy++) for(let xx=Math.max(1,Math.ceil(sx-R));xx<=Math.min(BODY.w-2,sx+R);xx++){
+        const q=R*R-(xx-sx)**2-(yy-syy)**2; if(q<0) continue; const z=vz+Math.sqrt(q),i=(cy0+yy)*w+cx0+xx; if(z>zb[i]){ zb[i]=z; px[i]=ink; } } };
+    const tube=(a,b,ra,rb,ink)=>{ const n=Math.max(2,Math.ceil(Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])*U/1.6)); for(let i=0;i<=n;i++){ const t=i/n; ball(lerp(a[0],b[0],t),lerp(a[1],b[1],t),lerp(a[2],b[2],t),lerp(ra,rb,t),ink); } };
+    const part=(a,b,t)=>[lerp(a[0],b[0],t),lerp(a[1],b[1],t),lerp(a[2],b[2],t)];
+    const Y=ps.y, L=ps.lean;
+    // 胴: 腰から胸へ広がり、なで肩で首につながる
+    tube([0,.64+Y,0],[0,.90+Y,L*.7],.165,.195,shirt);
+    for(const sd of [-1,1]) tube([0,1.01+Y,L],[.205*sd,.96+Y,L],.115,.082,shirt);
+    tube([0,1.04+Y,L],[0,1.22+Y,L*1.2],.085,.08,skin);
+    if(cloth.legs==='skirt') for(let i=0;i<=9;i++){ const t=i/9; for(let a=0;a<26;a++){ const an=a/26*TAU,rd=lerp(.13,hot?.22:.26,t)+.02*Math.sin(an*6); ball(Math.cos(an)*rd,.70+Y-t*.34,Math.sin(an)*rd*.85,.058,dark); } }
+    else tube([0,.60+Y,0],[0,.68+Y,0],.17,.165,dark);
+    for(const l of ps.limbs){
+      const cut=cloth.legs==='trousers'?1:.62;
+      tube(l.hip,l.kn,.118,.088,skin); tube(l.kn,l.an,.086,.058,skin);
+      if(cloth.legs!=='skirt'){ if(cut<1) tube(l.hip,part(l.hip,l.kn,cut),.14,.135,dark); else { tube(l.hip,l.kn,.135,.108,dark); tube(l.kn,part(l.kn,l.an,.85),.108,.088,dark); } }
+      tube(part(l.kn,l.an,.82),l.an,.068,.066,shirt);                       // 靴下
+      tube([l.an[0],l.an[1]-.01,l.an[2]-.04],l.toe,.070,.066,INK.hair);         // 靴
+      tube(l.sh,l.el,.078,.062,skin); tube(l.el,l.hand,.060,.046,skin); ball(l.hand[0],l.hand[1],l.hand[2],.066,skin);
+      const u=Math.min(1,cloth.sleeve); tube(l.sh,part(l.sh,l.el,u),.098,.092,shirt); if(cloth.sleeve>1) tube(l.el,part(l.el,l.hand,cloth.sleeve-.75),.084,.072,shirt);
     }
-    const a=P(0,.66,0), b=P(0,1.0,0);
-    parts.push({z:.02,f(){ g.strokeStyle=css(hot?COLOR.hot:COLOR.shirt); g.lineWidth=.5*U;
-      g.beginPath(); g.moveTo(a[0],a[1]); g.lineTo(b[0],b[1]); g.stroke(); }});
-    parts.sort((m,n)=>m.z-n.z).forEach(p=>p.f());
-  }
-  const img=g.getImageData(0,0,cv.width,cv.height), d=img.data, pal=Object.values(COLOR);
-  for(let i=0;i<d.length;i+=4){
-    if(d[i+3]<128){ d[i+3]=0; continue; }
-    let bd=1e9,bc=pal[0];
-    for(const c of pal){ const e=(d[i]-c[0])**2+(d[i+1]-c[1])**2+(d[i+2]-c[2])**2; if(e<bd){bd=e;bc=c;} }
-    d[i]=bc[0]; d[i+1]=bc[1]; d[i+2]=bc[2]; d[i+3]=255;
-  }
-  g.putImageData(img,0,0); return cv;
+  } }
+  return variants(px,w,h,BODY,ROUGH.body);
 }
 
-const SPR = { body:[false,true].map(h=>variants(makeBodies(h),BODY)),
-              head:[false,true].map(h=>variants(makeHeads(.80,h),HEAD)),
-              face:[false,true].map(h=>variants(makeHeads(.08,h),HEAD)) };
+const PITCHES=[.68,.38,.06];                     // うつむき加減 → 見上げ
+const CAST=[{hair:0,cloth:0,size:1},{hair:1,cloth:1,size:1.06},{hair:2,cloth:2,size:.95},{hair:3,cloth:0,size:.91}];   // 群衆の種類
+const HOT=CAST.length;                           // 濃いピンクの人の番号
+const SPR={ body:[...CLOTHES,CLOTH_HOT].map(makeBodies), head:[...HAIRS,HAIR_HOT].map((hr,i)=>PITCHES.map(p=>makeHeads(p,hr,i===HOT))) };
+CAST.push({hair:HOT,cloth:CLOTHES.length,size:1});
 
 /* ============ 群衆 ============ */
 // 0: 呼びかけられる人(濃いピンク) / 1: 語り手 / 2..: 群衆
 const people=[];
-function spawn(x,z){ return { x,z,vx:0,vz:0,yaw:rnd(TAU),head:rnd(TAU),look:0,ph:rnd(TAU),hop:0,hv:0,seed:rnd(1000),sp:rnd(.8,1.25) }; }
+function spawn(x,z){ return { x,z,vx:0,vz:0,yaw:rnd(TAU),head:rnd(TAU),look:0,ph:rnd(TAU),hop:0,hv:0,kind:Math.floor(rnd(CAST.length-1)),seed:rnd(1000),sp:rnd(.8,1.25) }; }
 people.push(spawn(3,0.5), spawn(-1.5,0));
 for(let i=0;i<3;i++) people.push(spawn(rnd(-5,5),rnd(-3,3)));
 
@@ -260,7 +297,7 @@ function target(i,p,n){
   }
 }
 
-const CELL=1, grid=new Map();
+const CELL=1, grid=new Map(), STRIDE=5, MAX_CADENCE=24, MOVING=.3, JUMP_POSE=.16;
 function step(dt){
   if(freezeT>0){                                   // 無音の「間」: 全員が止まり、こちらを見る
     freezeT-=dt; for(const p of people){ p.head=0; p.look=1; } return;
@@ -293,7 +330,7 @@ function step(dt){
     const ac=1-Math.exp(-dt*7); p.vx+=(tx-p.vx)*ac; p.vz+=(tz-p.vz)*ac;
     p.x+=p.vx*dt; p.z+=p.vz*dt;
     const sp=Math.hypot(p.vx,p.vz);
-    p.ph+=dt*(sp>.15?3+sp*3.2:0);
+    p.ph+=dt*Math.min(sp*STRIDE,MAX_CADENCE);          // 歩幅に合わせ、足が滑らないようにする
     // ヨー0=カメラ(手前, -z)を向く
     const heading=sp>.25?Math.atan2(p.vx,-p.vz):p.yaw;
     const yawT=want!==null&&want!==undefined&&snap?want:heading;
@@ -347,15 +384,15 @@ function draw(){
     if(q.x<-150||q.x>W+150||q.y<-150||q.y>H+300) continue; q.p=p; q.i=i; list.push(q); }
   list.sort((a,b)=>b.depth-a.depth);
   for(const q of list){
-    const p=q.p, hot=q.i===0?1:0, k=q.s/U, hopY=p.hop*q.s*CP;
-    const yi=((Math.round(p.yaw/TAU*YAWS)%YAWS)+YAWS)%YAWS, hi=((Math.round(p.head/TAU*YAWS)%YAWS)+YAWS)%YAWS;
-    const wi=Math.hypot(p.vx,p.vz)<.3?0:((Math.floor(p.ph/TAU*WALKS)%WALKS)+WALKS)%WALKS;
-    const bo=(Math.floor(simT*BOIL_FPS)+q.i)%BOIL;
-    ctx.drawImage(SPR.body[hot][bo],yi*BODY.w,wi*BODY.h,BODY.w,BODY.h,
+    const p=q.p, c=CAST[q.i===0?HOT:p.kind], sc=q.s*c.size, k=sc/U, hopY=p.hop*q.s*CP, bo=(Math.floor(simT*BOIL_FPS)+q.i)%BOIL;
+    const yi=((Math.round(p.yaw/TAU*YAWS)%YAWS)+YAWS)%YAWS, hi=((Math.round(p.head/TAU*HEAD_YAWS)%HEAD_YAWS)+HEAD_YAWS)%HEAD_YAWS;
+    const moving=Math.hypot(p.vx,p.vz)>=MOVING, row=p.hop>JUMP_POSE?POSE_JUMP:moving?((Math.floor(p.ph/TAU*WALKS)%WALKS)+WALKS)%WALKS:POSE_IDLE;
+    ctx.drawImage(SPR.body[c.cloth][bo],yi*BODY.w,row*BODY.h,BODY.w,BODY.h,
       Math.round(q.x-BODY.ox*k),Math.round(q.y-hopY-BODY.oy*k),Math.ceil(BODY.w*k),Math.ceil(BODY.h*k));
-    const at=(p.look>.5?SPR.face:SPR.head)[hot][bo], hy=q.y-hopY-1.62*CP*q.s-.16*q.s, bob=Math.abs(Math.sin(p.ph))*.05*q.s;
-    ctx.drawImage(at,hi*HEAD.w,0,HEAD.w,HEAD.h,Math.round(q.x-HEAD.w/2*k*.86),Math.round(hy-bob-HEAD.h/2*k*.86),
-      Math.ceil(HEAD.w*k*.86),Math.ceil(HEAD.h*k*.86));
+    const hk=sc*HEAD_SIZE/HEAD.r, bob=moving?Math.abs(Math.sin(p.ph))*.045:.014*Math.sin(simT*1.4+p.seed);   // 歩く上下動 / 息
+    const lean=moving?.06:0, hx=q.x+Math.sin(p.yaw)*lean*sc, hy=q.y-hopY-(HEAD_Y+bob)*CP*sc+Math.cos(p.yaw)*lean*SP*sc;
+    const tilt=Math.min(PITCHES.length-1,Math.floor(p.look*PITCHES.length));
+    ctx.drawImage(SPR.head[c.hair][tilt][bo],hi*HEAD.w,0,HEAD.w,HEAD.h,Math.round(hx-HEAD.w/2*hk),Math.round(hy-HEAD.h/2*hk),Math.ceil(HEAD.w*hk),Math.ceil(HEAD.h*hk));
   }
   for(const g of glyphs){ const q=project(g.x,g.y,g.z); if(g.life-g.age<.3&&Math.floor(g.age*16)%2) continue;
     const c=glyphSprite(g.ch,Math.round(Math.max(GLYPH_MIN,q.s*g.size))); ctx.drawImage(c,Math.round(q.x-c.width/2),Math.round(q.y-c.height/2)); }
