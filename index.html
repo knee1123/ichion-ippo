@@ -45,11 +45,11 @@
 <script>
 'use strict';
 /* ============ 定数 ============ */
-const COLOR = { hair:[0,0,0], shirt:[255,255,255], skin:[255,158,178], hot:[255,52,116], lip:[214,23,63] };
+const COLOR = { hair:[0,0,0], shirt:[255,255,255], skin:[255,158,178], hot:[255,52,116], lip:[214,23,63], mouth:[236,20,40] };
 const MAX_PEOPLE = 640;
 const FPS = 24;                 // コマ撮り風の刻み
 const YAWS = 16, HEAD_YAWS = 24, WALKS = 8;   // 体の向き・頭の向き・歩行コマ数
-const POSE_IDLE = WALKS, POSE_JUMP = WALKS+1, POSES = WALKS+2;
+const POSE_IDLE = WALKS, POSES = WALKS+1;
 const BODY_PITCH = 0.82;        // 俯瞰角(rad)
 const TAU = Math.PI * 2;
 const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
@@ -77,12 +77,13 @@ const DEFAULT_TEXT = [
    体: 関節角から手足を組み、先細りの筒として奥行きつきで刻印する。
    どちらも4色だけで塗り、最後に縁を荒らして切り抜き写真のようにする。 */
 const U = 52;                                   // 1単位=52px
-const HEAD = { w:128, h:128, r:40 };
+// 頭は表示の大きさに合わせて3段階で描き分ける(縮小で目や眉の線が消えないように)
+const HEADS=[13,21,36].map(r=>({r,w:Math.ceil(r*3.2),h:Math.ceil(r*3.3),rough:{warp:[[Math.max(4,r*.24),r*.030],[3,r*.014]],chip:r<20?.02:.04,hole:.002,step:r<20?1:2}}));
 const BODY = { w:124, h:142, ox:62, oy:106 };
-const TALL = 1.16;                              // 俯瞰で縮んで見えるぶん体を伸ばす
-const HEAD_SIZE = .51, HEAD_Y = 1.66;           // 頭の半径と中心の高さ(単位)
+const TALL = 1.55;                              // 体の縦の伸び
+const HEAD_SIZE = .345, HEAD_Y = 2.12;           // 頭の半径と中心の高さ(単位)
 const BOIL = 3, BOIL_FPS = 8;                   // 縁の荒れ方の枚数と差し替え速度
-const ROUGH = { body:{warp:[[8,1.5],[3,.9]],chip:.10,hole:.008}, head:{warp:[[9,1.3],[3,.6]],chip:.05,hole:.003} };  // [粒径px,ずれpx], 欠け率, 肌の虫食い率
+const ROUGH = { body:{warp:[[8,1.5],[3,.9]],chip:.10,hole:.008,step:2} };  // [粒径px,ずれpx], 欠け率, 肌の虫食い率
 
 function makeCanvas(w,h){ const c=document.createElement('canvas'); c.width=w; c.height=h; return c; }
 const pack=c=>((255<<24)|(c[2]<<16)|(c[1]<<8)|c[0])>>>0;
@@ -106,14 +107,14 @@ function noiseTile(rough,seed){
   tiles.set(key,t); return t;
 }
 // 閾値切り抜き風に荒らす: 輪郭をずらす → 縁を欠けさせる → 肌に穴をあける
-const CHIP_DIR=[[2,0],[-2,0],[0,2],[0,-2]];
+const CHIP_DIR=[[1,0],[-1,0],[0,1],[0,-1]];
 function roughen(from,w,h,cw,ch,seed,rough){
   const out=makeCanvas(w,h),g=out.getContext('2d'),img=g.createImageData(w,h),to=new Uint32Array(img.data.buffer),mid=new Uint32Array(cw*ch),t=noiseTile(rough,seed);
   for(let y0=0;y0<h;y0+=ch) for(let x0=0;x0<w;x0+=cw){
     const sx=(x0/cw*37)|0, sy=(y0/ch*53)|0, at=(x,y)=>((y+sy)&(TILE-1))*TILE+((x+sx)&(TILE-1));
     for(let y=0;y<ch;y++) for(let x=0;x<cw;x++){ const k=at(x,y), X=clamp(x+t.dx[k],0,cw-1), Y=clamp(y+t.dy[k],0,ch-1); mid[y*cw+x]=from[(y0+Y)*w+x0+X]; }
     for(let y=0;y<ch;y++) for(let x=0;x<cw;x++){ const k=at(x,y); let c=mid[y*cw+x];
-      if(t.chip[k]&&x>2&&y>2&&x<cw-3&&y<ch-3){ const [a,b]=CHIP_DIR[t.chip[k]-1]; c=mid[(y+b)*cw+x+a]; }
+      if(t.chip[k]&&x>2&&y>2&&x<cw-3&&y<ch-3){ const [a,b]=CHIP_DIR[t.chip[k]-1]; c=mid[(y+b*rough.step)*cw+x+a*rough.step]; }
       if(c===INK.skin&&t.hole[k]) c=INK.shirt;
       to[(y0+y)*w+x0+x]=c; }
   }
@@ -123,45 +124,51 @@ const variants=(px,w,h,cell,rough)=>Array.from({length:BOIL},(_,i)=>roughen(px,w
 
 /* ---- 頭 ---- */
 // 楕円体 [中心x,y,z, 半径x,y,z]。座標は頭ローカル(x右 y上 z正面、頭の高さの半分≒1)
-const SKULL=[0,.14,-.02,.80,.86,.88], JAW=[0,-.36,.14,.60,.66,.62], NOSE=[0,-.16,.76,.10,.17,.16];
-const EARS=[[-.80,-.10,-.04,.12,.21,.16],[.80,-.10,-.04,.12,.21,.16]];
+const SKULL=[0,.14,-.02,.77,.86,.87], JAW=[0,-.44,.15,.56,.74,.60], NOSE=[0,-.22,.74,.08,.18,.13];
+const EARS=[[-.77,-.14,-.06,.07,.17,.12],[.77,-.14,-.06,.07,.17,.12]];
 const inEllipse=(x,y,cx,cy,rx,ry)=>((x-cx)/rx)**2+((y-cy)/ry)**2<1;
 // 髪型: cap=かぶせる楕円体, extra=追加の房, line(x)=生え際の高さ, side(y)=顔の窓の半幅
 const HAIRS=[
-  { cap:[0,.20,-.05,.90,.92,.96], extra:[[-.42,.86,.30,.42,.24,.40]],                        // 分け目のある短髪
-    line:x=>x<.34?.30+.34*(x+.8)/1.14:.60-.55*(x-.34), side:y=>y>-.05?.70:.86 },
-  { cap:[0,.18,-.06,.96,.94,1.00], extra:[[.06,1.06,-.12,.16,.16,.16]],                      // 眉にかかる丸い髪(てっぺんに跳ね毛)
-    line:x=>.17+.05*Math.sin(x*11)+.03*Math.sin(x*23), side:y=>y>-.2?.66:.84 },
-  { cap:[0,.16,-.06,.96,.96,1.00], extra:[[-.72,-.42,-.06,.30,.56,.52],[.72,-.42,-.06,.30,.56,.52],[0,-.40,-.46,.82,.60,.50]],   // おかっぱ
-    line:x=>.24+.03*Math.sin(x*17), side:y=>.60-.04*y },
-  { cap:[0,.22,-.08,.85,.85,.92], extra:[], line:x=>.52-.16*x*x+.03*Math.sin(x*19), side:y=>y>.1?.72:.88 },   // 刈り上げ
+  { cap:[0,.24,-.05,.86,.95,.96], extra:[[-.34,.92,.26,.50,.26,.44]],                        // 斜めに流れる厚い前髪
+    line:x=>.46-.50*(x+.22)*(x+.22)-.10*x, side:y=>y>-.26?.645:.86 },
+  { cap:[0,.20,-.06,.93,.95,1.00], extra:[[.06,1.08,-.12,.16,.16,.16]],                      // 丸い髪(てっぺんに跳ね毛)
+    line:x=>.40+.035*Math.sin(x*11)+.03*Math.sin(x*23), side:y=>y>-.2?.635:.84 },
+  { cap:[0,.24,-.08,.82,.86,.92], extra:[], line:x=>.56-.20*x*x+.03*Math.sin(x*19), side:y=>y>.1?.69:.86 },   // 刈り上げ
 ];
 // 襟足: もみあげから後ろへ斜めに下がり、うなじの真ん中が少し長い
 const nape=(x,z)=>lerp(-.14,-.60,clamp((.25-z)/.75,0,1))+.10*x*x+.02*Math.sin(x*21+z*17);
 const HAIR_HOT={ cap:[0,.18,-.06,.92,.92,.96], extra:[[.98,.46,-.14,.40,.40,.40],[-.98,.46,-.14,.40,.40,.40]],   // 真ん中分けのお団子
   line:x=>.62-.55*Math.abs(x), side:y=>.72 };
 
-// 顔の部品。x,yは正面から見た位置。左右でわずかに違う
-function faceInk(x,y,z,hot){
-  const skin=hot?INK.hot:INK.skin;
-  if(z<.12) return skin;
-  const sd=x<0?-1:1, ax=Math.abs(x), ex=ax-(sd<0?.335:.325), ey=y-(sd<0?-.035:-.02);
-  // 眉: 眉頭が太く、外へ細く下がる
-  const bx=(ax-.17)/.34; if(bx>0&&bx<1){ const by=.155+.07*Math.sin(bx*2.4)+(sd<0?.012:0); if(Math.abs(y-by)<.052*(1-.6*bx)) return INK.hair; }
-  // 目: 白目 → 瞳、上まぶたの線
-  const lid=.088-.75*ex*ex, low=-.066+.55*ex*ex;
-  if(Math.abs(ex)<.185){
-    if(ey<lid+.034&&ey>lid-.022) return INK.hair;
-    if(ey<lid&&ey>low){ return inEllipse(ex,ey,-.01*sd,.012,.074,.092)?INK.hair:INK.shirt; }
+// 顔の部品。x,yは正面から見た位置、pxは1画素の幅。線は1画素より細くしない。
+// 鼻は描かず平らに残し、細い眉・見つめる目・口角の上がった赤い口だけを置く
+const TEETH_PX=.035;                             // 歯は大きく映るときだけ描く
+function faceInk(x,y,z,px){
+  if(z<.10) return INK.skin;
+  const sd=x<0?-1:1, ax=Math.abs(x), thin=t=>Math.max(t,px*.55);
+  // 眉: 目から離れた長い弧。片方がわずかに高い
+  const bx=(ax-.14)/.44; if(bx>0&&bx<1){ const by=.175+.10*Math.sin(bx*2.5)-.02*bx+(sd<0?.014:0); if(Math.abs(y-by)<thin(.036*(1-.55*bx))) return INK.hair; }
+  // 目: 縁の線、白目、まっすぐこちらを見る瞳、外へはねるまつげ
+  const ex=ax-.345, ey=y+(sd<0?.045:.032), hw=.182, t=ex/hw;
+  if(Math.abs(t)<1.22&&Math.abs(ey)<.2){
+    const open=Math.max(0,1-t*t), lid=.094*Math.pow(open,.7), low=-.074*Math.pow(open,.8), line=thin(.021);
+    if(Math.abs(t)<1){
+      if(inEllipse(ex,ey,0,.012,Math.max(.070,px*.9),Math.max(.086,px))) return px<.04&&inEllipse(ex,ey,.026,.046,.022,.024)?INK.shirt:INK.hair;
+      if(Math.abs(ey-lid)<line) return INK.hair;
+      if(Math.abs(ey-low)<line*.7&&hash(Math.round(ex/px),sd,5)<.7) return INK.hair;    // 下まぶたは途切れがち
+      if(ey<lid&&ey>low) return INK.shirt;
+    } else if(t>0&&Math.abs(ey-(.02+.10*(t-1)))<line) return INK.hair;
   }
-  // 鼻の影と口
-  if(z>.5&&y<-.265&&y>-.305&&x>-.075&&x<.095) return hot?INK.lip:INK.hair;
-  const mw=.185, my=y+.505-.10*x*x*(sd<0?1:1.3); if(ax<mw){ const t=1-(ax/mw)**2, up=.046*t*(1-.35*Math.exp(-x*x/.002)), dn=.062*t; if(my<up&&my>-dn) return Math.abs(my-.002)<.010?INK.hair:(hot?INK.shirt:INK.lip); }
-  return skin;
+  // 口: 横に広い唇。口角を上げ、歯をのぞかせる
+  const mw=.30, m=ax/mw, my=y+.70-.50*x*x+.012*sd;
+  if(m<1){ const up=.074*(1-m*m)*(1-.4*Math.exp(-x*x/.003))+px*.25, dn=.108*(1-m*m)+px*.25;
+    if(my<up&&my>-dn) return px<TEETH_PX&&m<.72&&Math.abs(my+.008)<.020?INK.shirt:INK.mouth; }
+  return INK.skin;
 }
-function makeHeads(pitch,hair,hot){
+function makeHeads(pitch,hair,hot,HEAD){
   const w=HEAD.w*HEAD_YAWS,h=HEAD.h,px=new Uint32Array(w*h),cp=Math.cos(pitch),sp=Math.sin(pitch);
-  const skinParts=[SKULL,JAW,NOSE,...EARS], hairParts=[hair.cap,...hair.extra];
+  const skinParts=hot?[SKULL,JAW,...EARS]:[SKULL,JAW,NOSE,...EARS],   // 濃いピンクの人は目鼻口のない顔
+     hairParts=[hair.cap,...hair.extra];
   for(let k=0;k<HEAD_YAWS;k++){
     const yaw=k/HEAD_YAWS*TAU,cy=Math.cos(yaw),sy=Math.sin(yaw);
     // 視線方向(手前→奥)と画面軸を頭ローカルで表す
@@ -171,36 +178,36 @@ function makeHeads(pitch,hair,hot){
       const X=(qx+.5-HEAD.w/2)/HEAD.r, Y=-(py+.5-h/2)/HEAD.r, ox=org[0]+ax[0]*X+ay[0]*Y, oy=org[1]+ax[1]*X+ay[1]*Y, oz=org[2]+ax[2]*X+ay[2]*Y;
       let best=1e9,ink=0;
       const hit=e=>{ const a=(ox-e[0])/e[3],b=(oy-e[1])/e[4],c=(oz-e[2])/e[5],u=d[0]/e[3],v=d[1]/e[4],z=d[2]/e[5],A=u*u+v*v+z*z,B=a*u+b*v+c*z,D=B*B-A*(a*a+b*b+c*c-1); return D<0?-1:(-B-Math.sqrt(D))/A; };
-      for(let i=0;i<skinParts.length;i++){ const t=hit(skinParts[i]); if(t<0||t>=best) continue; best=t; const x=ox+d[0]*t,y=oy+d[1]*t,z=oz+d[2]*t; ink=i<3?faceInk(x,y,z,hot):(hot?INK.hot:INK.skin); }
+      for(let i=0;i<skinParts.length;i++){ const t=hit(skinParts[i]); if(t<0||t>=best) continue; best=t; const x=ox+d[0]*t,y=oy+d[1]*t,z=oz+d[2]*t; ink=hot?INK.hot:i<3?faceInk(x,y,z,1/HEAD.r):INK.skin; }
       for(let i=0;i<hairParts.length;i++){ const t=hit(hairParts[i]); if(t<0||t>=best) continue; const x=ox+d[0]*t,y=oy+d[1]*t,z=oz+d[2]*t;
         if(i===0&&((z>.05&&y<hair.line(x)&&Math.abs(x)<hair.side(y))||y<nape(x,z))) continue;   // 顔の窓と襟足は肌を見せる
         best=t; ink=INK.hair; }
       if(ink) px[py*w+k*HEAD.w+qx]=ink;
     }
   }
-  return variants(px,w,h,HEAD,ROUGH.head);
+  return variants(px,w,h,HEAD,HEAD.rough);
 }
 
 /* ---- 体 ---- */
-const CLOTHES=[{sleeve:.55,legs:'shorts'},{sleeve:1.6,legs:'trousers'},{sleeve:.5,legs:'skirt'}], CLOTH_HOT={sleeve:.45,legs:'skirt',hot:true};
+const CLOTHES=[{sleeve:.55},{sleeve:1.6}], CLOTH_HOT={sleeve:.55,hot:true}, SHORTS=.62;   // 袖の長さ / 短パンの丈(腿に対する割合)
 const add=(p,len,a,side=0)=>[p[0]+side,p[1]-len*Math.cos(a),p[2]+len*Math.sin(a)];
-// 関節の位置。row: 0..WALKS-1=歩行, それ以降=立ち・跳び
+// 関節の位置。row: 0..WALKS-1=歩行, POSE_IDLE=立ち
 function pose(row){
-  const idle=row===POSE_IDLE, jump=row===POSE_JUMP, ph=row/WALKS*TAU, limbs=[];
+  const idle=row===POSE_IDLE, ph=row/WALKS*TAU, limbs=[];
   for(const side of [-1,1]){
     const p=ph+(side>0?Math.PI:0);
-    const hipA=jump?.5+.12*side:idle?.02*side:.52*Math.sin(p), knee=jump?1.0:idle?.04:.12+.95*Math.max(0,Math.cos(p));
-    const armA=jump?.9:idle?.06:-.50*Math.sin(p), elbow=jump?.9:idle?.18:.38+.2*Math.max(0,-Math.sin(p));
+    const hipA=idle?.02*side:.52*Math.sin(p), knee=idle?.04:.12+.95*Math.max(0,Math.cos(p));
+    const armA=idle?.06:-.50*Math.sin(p), elbow=idle?.18:.38+.2*Math.max(0,-Math.sin(p));
     const hip=[.115*side,.62,0], kn=add(hip,.30,hipA,.01*side), an=add(kn,.28,hipA-knee);
-    const sh=[.245*side,.98,.02], el=add(sh,.23,armA,(jump?.16:.055)*side), hand=add(el,.22,armA+elbow,(jump?.10:.0)*side);
+    const sh=[.245*side,.98,.02], el=add(sh,.23,armA,.055*side), hand=add(el,.22,armA+elbow);
     limbs.push({side,hip,kn,an,toe:[an[0]+.02*side,an[1]-.015,an[2]+.15],sh,el,hand});
   }
   const ground=Math.min(...limbs.map(l=>l.an[1]))-.05, lift=p=>[p[0],p[1]-ground,p[2]];        // 低いほうの足を地面につける
-  return {limbs:limbs.map(l=>Object.fromEntries(Object.entries(l).map(([k,v])=>[k,Array.isArray(v)?lift(v):v]))),y:-ground,lean:idle?0:jump?.02:.05};
+  return {limbs:limbs.map(l=>Object.fromEntries(Object.entries(l).map(([k,v])=>[k,Array.isArray(v)?lift(v):v]))),y:-ground,lean:idle?0:.05};
 }
 function makeBodies(cloth){
   const w=BODY.w*YAWS,h=BODY.h*POSES,px=new Uint32Array(w*h),zb=new Float32Array(w*h).fill(-1e9),cp=Math.cos(BODY_PITCH),sp=Math.sin(BODY_PITCH);
-  const hot=cloth.hot, skin=hot?INK.hot:INK.skin, shirt=hot?INK.hot:INK.shirt, dark=hot?INK.hot:INK.hair;
+  const hot=cloth.hot, skin=hot?INK.hot:INK.skin, shirt=hot?INK.hot:INK.shirt, dark=INK.hair;
   for(let row=0;row<POSES;row++){ const ps=pose(row); for(let k=0;k<YAWS;k++){
     const yaw=k/YAWS*TAU,cy=Math.cos(yaw),sy=Math.sin(yaw),cx0=k*BODY.w,cy0=row*BODY.h;
     const ball=(x,y0,z,rad,ink)=>{ const y=y0*TALL, rx=x*cy+z*sy,rz=-x*sy+z*cy,sx=BODY.ox+rx*U,syy=BODY.oy-(y*cp-rz*sp)*U,vz=(y*sp+rz*cp)*U,R=rad*U;
@@ -213,14 +220,12 @@ function makeBodies(cloth){
     tube([0,.64+Y,0],[0,.90+Y,L*.7],.165,.195,shirt);
     for(const sd of [-1,1]) tube([0,1.01+Y,L],[.205*sd,.96+Y,L],.115,.082,shirt);
     tube([0,1.04+Y,L],[0,1.22+Y,L*1.2],.085,.08,skin);
-    if(cloth.legs==='skirt') for(let i=0;i<=9;i++){ const t=i/9; for(let a=0;a<26;a++){ const an=a/26*TAU,rd=lerp(.13,hot?.22:.26,t)+.02*Math.sin(an*6); ball(Math.cos(an)*rd,.70+Y-t*.34,Math.sin(an)*rd*.85,.058,dark); } }
-    else tube([0,.60+Y,0],[0,.68+Y,0],.17,.165,dark);
+    tube([0,.60+Y,0],[0,.68+Y,0],.17,.165,dark);
     for(const l of ps.limbs){
-      const cut=cloth.legs==='trousers'?1:.62;
       tube(l.hip,l.kn,.118,.088,skin); tube(l.kn,l.an,.086,.058,skin);
-      if(cloth.legs!=='skirt'){ if(cut<1) tube(l.hip,part(l.hip,l.kn,cut),.14,.135,dark); else { tube(l.hip,l.kn,.135,.108,dark); tube(l.kn,part(l.kn,l.an,.85),.108,.088,dark); } }
+      tube(l.hip,part(l.hip,l.kn,SHORTS),.14,.135,dark);
       tube(part(l.kn,l.an,.82),l.an,.068,.066,shirt);                       // 靴下
-      tube([l.an[0],l.an[1]-.01,l.an[2]-.04],l.toe,.070,.066,INK.hair);         // 靴
+      tube([l.an[0],l.an[1]-.01,l.an[2]-.04],l.toe,.070,.066,dark);             // 靴
       tube(l.sh,l.el,.078,.062,skin); tube(l.el,l.hand,.060,.046,skin); ball(l.hand[0],l.hand[1],l.hand[2],.066,skin);
       const u=Math.min(1,cloth.sleeve); tube(l.sh,part(l.sh,l.el,u),.098,.092,shirt); if(cloth.sleeve>1) tube(l.el,part(l.el,l.hand,cloth.sleeve-.75),.084,.072,shirt);
     }
@@ -229,15 +234,16 @@ function makeBodies(cloth){
 }
 
 const PITCHES=[.68,.38,.06];                     // うつむき加減 → 見上げ
-const CAST=[{hair:0,cloth:0,size:1},{hair:1,cloth:1,size:1.06},{hair:2,cloth:2,size:.95},{hair:3,cloth:0,size:.91}];   // 群衆の種類
+const CAST=[{hair:0,cloth:0,size:1},{hair:1,cloth:1,size:1.06},{hair:2,cloth:0,size:.93}];   // 群衆の種類
 const HOT=CAST.length;                           // 濃いピンクの人の番号
-const SPR={ body:[...CLOTHES,CLOTH_HOT].map(makeBodies), head:[...HAIRS,HAIR_HOT].map((hr,i)=>PITCHES.map(p=>makeHeads(p,hr,i===HOT))) };
-CAST.push({hair:HOT,cloth:CLOTHES.length,size:1});
+const HOT_HAIR=HAIRS.length;
+const SPR={ body:[...CLOTHES,CLOTH_HOT].map(makeBodies), head:[...HAIRS,HAIR_HOT].map((hr,i)=>PITCHES.map(p=>HEADS.map(hd=>makeHeads(p,hr,i===HOT_HAIR,hd)))) };
+CAST.push({hair:HOT_HAIR,cloth:CLOTHES.length,size:1});
 
 /* ============ 群衆 ============ */
 // 0: 呼びかけられる人(濃いピンク) / 1: 語り手 / 2..: 群衆
 const people=[];
-function spawn(x,z){ return { x,z,vx:0,vz:0,yaw:rnd(TAU),head:rnd(TAU),look:0,ph:rnd(TAU),hop:0,hv:0,kind:Math.floor(rnd(CAST.length-1)),seed:rnd(1000),sp:rnd(.8,1.25) }; }
+function spawn(x,z){ return { x,z,vx:0,vz:0,yaw:rnd(TAU),head:rnd(TAU),look:0,ph:rnd(TAU),kind:Math.floor(rnd(CAST.length-1)),seed:rnd(1000),sp:rnd(.8,1.25) }; }
 people.push(spawn(3,0.5), spawn(-1.5,0));
 for(let i=0;i<3;i++) people.push(spawn(rnd(-5,5),rnd(-3,3)));
 
@@ -255,14 +261,15 @@ const SCENES=[
   {form:'scatter',n:260, h:24},
   {form:'snake',  n:520, h:25},
 ];
-const FINAL={form:'pair', n:2, h:9};
+const FINAL={form:'pair', n:2, h:8.5};
+const CLOSE=.8;                                  // カメラの寄り具合
 let scene=SCENES[0], sceneT=0, night=false, callPt=null, callT=0, simT=0;
 const cam={x:0,z:0,h:13,th:13};
 const glyphs=[];
 
 function setScene(sc){
-  scene=sc; sceneT=0; cam.th=sc.h;
-  cam.h=sc.h*rnd(.72,.9);                        // カットで寄り、ゆっくり引く
+  scene=sc; sceneT=0; cam.th=sc.h*CLOSE;
+  cam.h=cam.th*rnd(.72,.9);                        // カットで寄り、ゆっくり引く
   night=!!sc.night; document.body.classList.toggle('night',night);
   if(sc.n<people.length) people.length=Math.max(2,sc.n);   // 減るときは一瞬で消える
 }
@@ -272,7 +279,7 @@ function multiply(){                             // 一音ごとに人が分裂�
   for(let i=0;i<k&&people.length<MAX_PEOPLE;i++){
     const src=people[Math.floor(rnd(people.length))], p=spawn(src.x+rnd(-.5,.5),src.z+rnd(-.5,.5));
     if(scene.form==='flow'){ const R=extent(); p.x=rnd(-R.x,R.x); p.z=rnd(-.5,.5)*R.z; }
-    p.yaw=src.yaw; p.head=src.head; p.hv=rnd(2,4); people.push(p);
+    p.yaw=src.yaw; p.head=src.head; people.push(p);
   }
 }
 
@@ -281,7 +288,7 @@ function target(i,p,n){
   const t=simT;
   switch(scene.form){
     case 'clump': { if(i<2) return [i?-1:1,-.5,0,1];
-      const r=.5*Math.sqrt(i), a=i*2.39996; return [Math.cos(a)*r*1.35+Math.sin(t*.6)*1.5,Math.sin(a)*r,null,0]; }
+      const r=.4*Math.sqrt(i), a=i*2.39996; return [Math.cos(a)*r*1.35+Math.sin(t*.6)*1.5,Math.sin(a)*r,null,0]; }
     case 'ring': { if(i<2) return [i?-.9:.9,0,i?-Math.PI/2+Math.PI:-Math.PI/2,0];
       const band=i%5, r=4+band*1.5, dir=band%2?1:-1, per=Math.ceil(n/5);
       const a=Math.floor(i/5)/per*TAU+dir*t*(.55-band*.05); return [Math.cos(a)*r,Math.sin(a)*r,null,0]; }
@@ -297,7 +304,7 @@ function target(i,p,n){
   }
 }
 
-const CELL=1, grid=new Map(), STRIDE=5, MAX_CADENCE=24, MOVING=.3, JUMP_POSE=.16;
+const CELL=1, grid=new Map(), STRIDE=5, MAX_CADENCE=24, MOVING=.3;
 function step(dt){
   if(freezeT>0){                                   // 無音の「間」: 全員が止まり、こちらを見る
     freezeT-=dt; for(const p of people){ p.head=0; p.look=1; } return;
@@ -320,7 +327,7 @@ function step(dt){
       if(d>R.x*1.1) tx=tz=0; }
     else { const a=p.seed+Math.sin(simT*.5*p.sp+p.seed)*2.2; tx=Math.cos(a)*1.3-p.x*.12; tz=Math.sin(a)*1.3-p.z*.22; }
     // 近い人を避ける
-    const cx=Math.floor(p.x/CELL), cz=Math.floor(p.z/CELL), sep=scene.form==='clump'||scene.form==='snake'?.5:.75;
+    const cx=Math.floor(p.x/CELL), cz=Math.floor(p.z/CELL), sep=scene.form==='clump'||scene.form==='snake'?.4:.7;
     let seen=0;
     for(let gx=-1;gx<=1;gx++) for(let gz=-1;gz<=1;gz++){
       const a=grid.get((cx+gx)*4096+cz+gz); if(!a) continue;
@@ -339,7 +346,6 @@ function step(dt){
     p.head+=wrapAngle(headT-p.head)*(1-Math.exp(-dt*16));
     p.look+=(up&&(snap||p.lookT>0)?1:0)-p.look>0?Math.min(1,dt*7):-Math.min(p.look,dt*7);
     p.look=clamp(p.look,0,1);
-    p.hop+=p.hv*dt; p.hv-=22*dt; if(p.hop<0){ p.hop=0; p.hv=0; }
   }
   cam.h+=(cam.th-cam.h)*(1-Math.exp(-dt*.5));
   const f=scene.form==='wander'||scene.form==='pair'?{x:(people[0].x+people[1].x)/2,z:(people[0].z+people[1].z)/2}:{x:0,z:0};
@@ -384,15 +390,15 @@ function draw(){
     if(q.x<-150||q.x>W+150||q.y<-150||q.y>H+300) continue; q.p=p; q.i=i; list.push(q); }
   list.sort((a,b)=>b.depth-a.depth);
   for(const q of list){
-    const p=q.p, c=CAST[q.i===0?HOT:p.kind], sc=q.s*c.size, k=sc/U, hopY=p.hop*q.s*CP, bo=(Math.floor(simT*BOIL_FPS)+q.i)%BOIL;
+    const p=q.p, c=CAST[q.i===0?HOT:p.kind], sc=q.s*c.size, k=sc/U, bo=(Math.floor(simT*BOIL_FPS)+q.i)%BOIL;
     const yi=((Math.round(p.yaw/TAU*YAWS)%YAWS)+YAWS)%YAWS, hi=((Math.round(p.head/TAU*HEAD_YAWS)%HEAD_YAWS)+HEAD_YAWS)%HEAD_YAWS;
-    const moving=Math.hypot(p.vx,p.vz)>=MOVING, row=p.hop>JUMP_POSE?POSE_JUMP:moving?((Math.floor(p.ph/TAU*WALKS)%WALKS)+WALKS)%WALKS:POSE_IDLE;
+    const moving=Math.hypot(p.vx,p.vz)>=MOVING, row=moving?((Math.floor(p.ph/TAU*WALKS)%WALKS)+WALKS)%WALKS:POSE_IDLE;
     ctx.drawImage(SPR.body[c.cloth][bo],yi*BODY.w,row*BODY.h,BODY.w,BODY.h,
-      Math.round(q.x-BODY.ox*k),Math.round(q.y-hopY-BODY.oy*k),Math.ceil(BODY.w*k),Math.ceil(BODY.h*k));
-    const hk=sc*HEAD_SIZE/HEAD.r, bob=moving?Math.abs(Math.sin(p.ph))*.045:.014*Math.sin(simT*1.4+p.seed);   // 歩く上下動 / 息
-    const lean=moving?.06:0, hx=q.x+Math.sin(p.yaw)*lean*sc, hy=q.y-hopY-(HEAD_Y+bob)*CP*sc+Math.cos(p.yaw)*lean*SP*sc;
+      Math.round(q.x-BODY.ox*k),Math.round(q.y-BODY.oy*k),Math.ceil(BODY.w*k),Math.ceil(BODY.h*k));
+    const rad=sc*HEAD_SIZE, lod=rad<HEADS[0].r*1.25?0:rad<HEADS[1].r*1.25?1:2, HEAD=HEADS[lod], hk=rad/HEAD.r, bob=moving?Math.abs(Math.sin(p.ph))*.045:.014*Math.sin(simT*1.4+p.seed);   // 歩く上下動 / 息
+    const lean=moving?.06:0, hx=q.x+Math.sin(p.yaw)*lean*sc, hy=q.y-(HEAD_Y+bob)*CP*sc+Math.cos(p.yaw)*lean*SP*sc;
     const tilt=Math.min(PITCHES.length-1,Math.floor(p.look*PITCHES.length));
-    ctx.drawImage(SPR.head[c.hair][tilt][bo],hi*HEAD.w,0,HEAD.w,HEAD.h,Math.round(hx-HEAD.w/2*hk),Math.round(hy-HEAD.h/2*hk),Math.ceil(HEAD.w*hk),Math.ceil(HEAD.h*hk));
+    ctx.drawImage(SPR.head[c.hair][tilt][lod][bo],hi*HEAD.w,0,HEAD.w,HEAD.h,Math.round(hx-HEAD.w/2*hk),Math.round(hy-HEAD.h/2*hk),Math.ceil(HEAD.w*hk),Math.ceil(HEAD.h*hk));
   }
   for(const g of glyphs){ const q=project(g.x,g.y,g.z); if(g.life-g.age<.3&&Math.floor(g.age*16)%2) continue;
     const c=glyphSprite(g.ch,Math.round(Math.max(GLYPH_MIN,q.s*g.size))); ctx.drawImage(c,Math.round(q.x-c.width/2),Math.round(q.y-c.height/2)); }
@@ -656,7 +662,7 @@ const todo=[];                                     // {t, fn} 少し先の音を
 const LOOKAHEAD=.4, LATE=.05;
 
 // 一行を16分の枠に割り付ける。語頭で針が飛び(同じ音の反復)、語の切れ目に無音の「間」が落ちる
-const SHORT_LINE=8, MIN_BARS=2, END_BARS=4, SILENCE=6, HUSH_AT=.82;   // HUSH_AT: 全体のどこで「間」を置くか
+const SHORT_LINE=8, MIN_BARS=2, END_BARS=4, SILENCE=6, HUSH_AT=.82, HUSH_WIDE=1.15;   // HUSH_AT: 全体のどこで「間」を置くか
 function arrange(moras,progress,last,withHush){
   const n=moras.filter(m=>!m.gap).length, unit=last?4:n<=SHORT_LINE?2:1, seq=[], breaks=[];
   let pos=0, word=0;
@@ -706,7 +712,7 @@ function scheduleLine(t0){
   const reps=!isLast&&prog>.25?2:1;
   for(let r=0;r<reps;r++){
     const tr=t0+r*bars*STEPS*step, bar0=run.bar+r*bars, total=bars*STEPS;
-    if(r) at(tr,()=>{ cam.h=sc.h*rnd(.45,.6); });    // くり返しの頭で寄りにカット
+    if(r) at(tr,()=>{ cam.h=sc.h*CLOSE*rnd(.45,.6); });    // くり返しの頭で寄りにカット
     for(let b=0;b<bars;b++){ const tb=tr+b*STEPS*step; play(tb,()=>playBar(sec,bar0+b,tb,step)); }
     seq.forEach((s,k)=>{
       const t=tr+s.pos*step, dur=s.len*step, m=s.m;
@@ -717,7 +723,7 @@ function scheduleLine(t0){
     // 言い終えた余白で、いまの言葉のリズムをタブラだけがなぞる
     const echo=seq.filter(s=>!s.skip), from=Math.ceil(end/4)*4, span=echo.length?echo[echo.length-1].pos+2:0;
     if(!isLast&&span) echo.forEach(s=>{ const q=from+s.pos; if(q<total){ const t=tr+q*step; play(t,()=>synth.stroke(s.m,t,.28*s.v)); } });
-    if(hush&&r===reps-1){ const t=tr+hush.pos*step, d=hush.len*step; play(t,()=>synth.cut(t,d)); at(t,()=>{ freezeT=d; }); }
+    if(hush&&r===reps-1){ const t=tr+hush.pos*step, d=hush.len*step; play(t,()=>synth.cut(t,d)); at(t,()=>{ freezeT=d; cam.h=Math.max(cam.h,sc.h*HUSH_WIDE); cam.x=cam.z=0; }); }   // 全員が見えるよう引く
   }
   run.bar+=reps*bars;
   return t0+reps*bars*STEPS*step;
@@ -726,10 +732,7 @@ const GLANCE=.1;
 function onMora(m,first){
   multiply();
   const sp=people[1];
-  if(m.ch&&!m.rest) glyphs.push({ch:m.ch,x:sp.x+rnd(-.2,.2),z:sp.z,y:2.6,vx:rnd(-1.4,1.4),vz:rnd(-.6,1),age:0,life:rnd(1.6,3.2),size:.5});
-  sp.hv=4.2; sp.hop=Math.max(sp.hop,.01);
-  const share=m.v==='a'||m.v==='o'?.5:.2;
-  for(let i=2;i<people.length;i++) if(Math.random()<share){ people[i].hv=rnd(1.5,4); people[i].hop=Math.max(people[i].hop,.01); }
+  if(m.ch&&!m.rest) glyphs.push({ch:m.ch,x:sp.x+rnd(-.2,.2),z:sp.z,y:2.9,vx:rnd(-1.4,1.4),vz:rnd(-.6,1),age:0,life:rnd(1.6,3.2),size:.5});
   if(first) for(const p of people) if(Math.random()<GLANCE) p.lookT=rnd(.4,1.1);   // 何人かが、ふとこちらを見る
 }
 function pumpEvents(){
