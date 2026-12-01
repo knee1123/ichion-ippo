@@ -37,7 +37,7 @@
   <div class="row">
     <button id="go" type="submit" style="width:100%">はじめる</button>
     <label>はやさ <input id="bpm" type="range" min="60" max="150" value="92"></label>
-    <label>解像度 <select id="lines"><option value="192">うごメモ(192本)</option><option value="240" selected>うごメモ3D(240本)</option></select></label>
+    <label>解像度 <select id="lines"><option value="192">うごメモ(192本)</option><option value="240">うごメモ3D(240本)</option><option value="360">360本</option><option value="480" selected>480本</option><option value="720">720本</option><option value="1080">1080本</option></select></label>
   </div>
   <p id="hint">画面を押すと人が集まる。Hキーでこの枠を隠す、Escで止める。</p>
 </form>
@@ -75,9 +75,9 @@ const DEFAULT_TEXT = [
 /* ============ 人物スプライト ============
    頭は球体を1画素ずつ解いて髪/肌/目/口に分類。体は3Dの手足を投影して描き、
    4色に閾値処理して切り絵の縁にする。 */
-const U = 44;                                  // 1単位=44px
-const HEAD = { w:88, h:88, r:33 };
-const BODY = { w:120, h:120, ox:60, oy:78 };
+const U = 88;                                  // 1単位=88px
+const HEAD = { w:176, h:176, r:66 };
+const BODY = { w:240, h:240, ox:120, oy:156 };
 
 function makeCanvas(w,h){ const c=document.createElement('canvas'); c.width=w; c.height=h; return c; }
 
@@ -298,7 +298,7 @@ class LiveNote {
 }
 const view=new flipnote.WebglCanvas(document.getElementById('stage'),innerWidth,innerHeight);
 const canvas=view.canvas;
-let W=0,H=0,F=0,lines=240,note=null;              // lines: 縦の画素数
+let W=0,H=0,F=0,lines=480,note=null;              // lines: 縦の画素数
 function resize(){
   H=paper.height=lines; W=paper.width=Math.round(lines*innerWidth/innerHeight);
   F=Math.max(W*.62,H*1.05); ctx.imageSmoothingEnabled=false;
@@ -321,7 +321,7 @@ function unproject(px,py){
 function extent(){ return {x:W/2/F*cam.h/SP*1.5+2, z:H/F*cam.h/SP*1.3}; }
 
 // 赤い文字も二値化してから置く
-const GLYPH_MIN=11, glyphCache=new Map();
+const GLYPH_MIN=11, GLYPH_RATIO=.03, glyphCache=new Map();
 function glyphSprite(ch,size){
   const key=ch+size; let c=glyphCache.get(key); if(c) return c;
   c=makeCanvas(Math.ceil(size*(ch.length+.5)),Math.ceil(size*1.5));
@@ -348,7 +348,7 @@ function draw(){
       Math.ceil(HEAD.w*k*.86),Math.ceil(HEAD.h*k*.86));
   }
   for(const g of glyphs){ const q=project(g.x,g.y,g.z); if(g.life-g.age<.3&&Math.floor(g.age*16)%2) continue;
-    const c=glyphSprite(g.ch,Math.round(Math.max(GLYPH_MIN,q.s*g.size))); ctx.drawImage(c,Math.round(q.x-c.width/2),Math.round(q.y-c.height/2)); }
+    const c=glyphSprite(g.ch,Math.round(Math.max(GLYPH_MIN,H*GLYPH_RATIO,q.s*g.size))); ctx.drawImage(c,Math.round(q.x-c.width/2),Math.round(q.y-c.height/2)); }
   present();
 }
 
@@ -516,7 +516,7 @@ function load(){ try{ return localStorage.getItem('ichion')||DEFAULT_TEXT; }catc
 $('text').value=load();
 $('text').addEventListener('input',()=>{ try{ localStorage.setItem('ichion',$('text').value); }catch{ /* 保存できなくても動作は続ける */ } });
 $('bpm').addEventListener('input',()=>{ if(run) run.bpm=+$('bpm').value; });
-$('lines').addEventListener('change',()=>{ lines=+$('lines').value; resize(); draw(); });
+$('lines').addEventListener('change',()=>{ lines=+$('lines').value; glyphCache.clear(); resize(); draw(); });
 $('panel').addEventListener('submit',e=>{ e.preventDefault(); if(run) stop(); else start(); });
 addEventListener('keydown',e=>{ if(e.key==='Escape') stop(); else if(e.key.toLowerCase()==='h'&&e.target.tagName!=='TEXTAREA') $('panel').hidden=!$('panel').hidden; });
 canvas.addEventListener('pointerdown',e=>{ const q=unproject(e.clientX/innerWidth*W,e.clientY/innerHeight*H); if(q){ callPt=q; callT=1.8; } });
