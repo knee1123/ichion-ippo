@@ -467,9 +467,9 @@ class Synth {
     const im=new Float32Array(48); for(let i=1;i<im.length;i++) im[i]=1/Math.pow(i,1.15);
     this.glottal=ac.createPeriodicWave(new Float32Array(48),im);
     // 長めの残響
-    const ir=ac.createBuffer(2,ac.sampleRate*2.8,ac.sampleRate);
+    const ir=ac.createBuffer(2,ac.sampleRate*1.8,ac.sampleRate);
     for(let c=0;c<2;c++){ const e=ir.getChannelData(c); let lp=0; for(let i=0;i<e.length;i++){ const u=i/e.length; lp+=(Math.random()*2-1-lp)*lerp(.6,.07,Math.sqrt(u)); e[i]=lp*Math.pow(1-u,3); } }   // 奥ほど暗くなる古い部屋
-    const conv=ac.createConvolver(); conv.buffer=ir; this.send=ac.createGain(); this.send.gain.value=.2; this.send.connect(conv).connect(this.out);
+    const conv=ac.createConvolver(); conv.buffer=ir; this.send=ac.createGain(); this.send.gain.value=.13; this.send.connect(conv).connect(this.out);
   }
   env(t,a,peak,dur,dest){ const g=this.ac.createGain(); g.gain.setValueAtTime(0.0001,t); g.gain.linearRampToValueAtTime(peak,t+a);
     g.gain.exponentialRampToValueAtTime(.0001,t+dur); if(dest) g.connect(dest); return g; }
@@ -537,7 +537,7 @@ class Synth {
     const warm=ac.createBiquadFilter(); warm.type='peaking'; warm.frequency.value=240; warm.Q.value=.7; warm.gain.value=3;
     g.gain.setValueAtTime(v,on); g.gain.setValueAtTime(v,end); g.gain.setTargetAtTime(0,end,.28);
     src.connect(lp).connect(warm).connect(g); g.connect(this.bus(clamp(Math.round((midi-62)/8)*.12,-.36,.36)));
-    const wet=ac.createGain(); wet.gain.value=.4; g.connect(wet).connect(this.send);
+    const wet=ac.createGain(); wet.gain.value=.2; g.connect(wet).connect(this.send);
     src.start(on); src.stop(end+1.8);
   }
   bowed(kind,t,dur,midi,detune,fromMidi){
@@ -550,7 +550,7 @@ class Synth {
   violin(t,dur,midi,v,fromMidi){
     const ac=this.ac, b=this.bus(.18), lp=ac.createBiquadFilter(); lp.type='lowpass'; lp.frequency.setValueAtTime(1300,t); lp.frequency.linearRampToValueAtTime(4200,t+Math.min(dur*.5,.7));
     const g=this.hold(t,dur,.22,.35,v*BOW_GAIN); lp.connect(g).connect(b);
-    const wet=ac.createGain(); wet.gain.value=.5; g.connect(wet).connect(this.send);
+    const wet=ac.createGain(); wet.gain.value=.28; g.connect(wet).connect(this.send);
     this.bowed('solo',t,dur,midi,0,fromMidi).connect(lp);
     const second=ac.createGain(); second.gain.value=.45; this.bowed('solo',t,dur,midi,-27,fromMidi).connect(second).connect(lp);
   }
@@ -577,25 +577,25 @@ const STEPS=16, BEATS=4;
 const C={ Open:{b:38,n:[50,57]},Dm:{b:38,n:[57,62,65]},Bb:{b:38,n:[58,62,65,69]},Gm:{b:38,n:[58,62,64,67]},A:{b:38,n:[57,61,64,70]},
   AC:{b:37,n:[57,61,65]},FC:{b:36,n:[57,60,65]},Bo:{b:35,n:[57,62,65]} };
 const SONG={
-  intro:{ chords:[C.Open,C.Open,C.Open,C.Open], lv:{pad:.06,vln:.03,box:0,bass:0,drone:.05,dirt:0,pno:.72}, song:null, vln:[[],[],[57],[58,57]],
-    pch:[{b:50,n:[57,60,65]},{b:46,n:[57,62,65]},{b:45,n:[60,65,69]},{b:48,n:[55,62,64]}],
-    pno:[[[4,69],[8,72],[12,69]],[[0,69],[8,65]],[[4,67],[8,69],[12,72]],[[0,67],[8,64]]] },
-  verse:{ chords:[C.Dm,C.Bb,C.Gm,C.A], lv:{pad:.13,vln:.06,box:.03,bass:.04,drone:.05,dirt:.05,pno:.62}, song:null, vln:[[69,70],[69,65],[67,68],[69,61]],
-    pch:[{b:38,n:[57,60,64,65]},{b:46,n:[53,57,60,62]},{b:43,n:[53,57,58,62]},{b:45,n:[52,55,61,64]}],
-    pno:[[[0,69],[4,72],[6,74],[8,72],[12,69]],[[0,70],[4,72],[6,74],[8,77],[14,76]],[[0,74],[4,72],[8,70],[12,69]],[[0,67],[4,69],[8,73],[12,76]]] },
-  chorus:{ chords:[C.Dm,C.AC,C.FC,C.Bo], lv:{pad:.21,vln:.085,box:.04,bass:.07,drone:.05,dirt:.11,pno:.65},   // 半音ずつ沈む低音
+  intro:{ chords:[C.Open,C.Open,C.Open,C.Open], lv:{pad:.03,vln:.03,box:0,bass:0,drone:.04,dirt:0,pno:.72}, song:null, vln:[[],[],[57],[58,57]],
+    pch:[{b:50,n:[57]},{b:46,n:[58]},{b:45,n:[60]},{b:48,n:[55]}],
+    pno:[[[8,69]],[[0,69],[8,65]],[[8,67]],[[0,67]]] },
+  verse:{ chords:[C.Dm,C.Bb,C.Gm,C.A], lv:{pad:.06,vln:.055,box:.02,bass:.03,drone:.035,dirt:.05,pno:.66}, song:null, vln:[[69,70],[69,65],[67,68],[69,61]],
+    pch:[{b:50,n:[57,62,65]},{b:46,n:[58,62,65]},{b:43,n:[58,62]},{b:45,n:[57,61,64]}],
+    pno:[[[0,69],[8,72],[12,74]],[[0,74],[8,72],[12,69]],[[0,70],[8,69],[12,67]],[[0,69]]] },
+  chorus:{ chords:[C.Dm,C.AC,C.FC,C.Bo], lv:{pad:.12,vln:.07,box:.025,bass:.05,drone:.035,dirt:.08,pno:.68},   // 半音ずつ沈む低音
     song:[[69,69,70,69,67,69,65,64],[64,65,64,61,61,64,65,64],[65,65,69,67,65,64,65,62],[62,62,64,65,62,61,62,62]],
-    vln:[[81,82,81,77],[76,77,76,73],[77,81,79,77],[74,77,76,74]],
-    pch:[{b:38,n:[53,57,60,64]},{b:37,n:[53,57,61,65]},{b:36,n:[53,57,60,64]},{b:35,n:[53,55,57,62]}],
-    pno:[[[0,81],[4,77],[6,79],[8,81],[12,84]],[[0,81],[6,77],[8,76],[12,77]],[[0,84],[4,81],[8,79],[12,77]],[[0,79],[4,77],[8,74],[12,77]]] },
-  end:{ chords:[C.Dm,C.Bb,C.A,C.Open], lv:{pad:.07,vln:.05,box:.05,bass:0,drone:.05,dirt:.08,pno:.8}, song:null, vln:[[69],[70],[69,68],[62]],
-    pch:[{b:38,n:[57,60,65]},{b:46,n:[53,57,62]},{b:45,n:[55,61,64]},{b:38,n:[57,62,66]}],     // 最後だけ長調
-    pno:[[[0,77],[8,76]],[[0,74],[8,72]],[[0,73],[8,76]],[[0,74],[8,78]]] }
+    vln:[[81,77],[76,73],[77,79],[74,76]],
+    pch:[{b:50,n:[57,62,65]},{b:49,n:[57,61]},{b:48,n:[57,60,65]},{b:47,n:[55,59,62]}],
+    pno:[[[0,74],[4,77],[8,76],[12,74]],[[0,73],[8,69]],[[0,72],[4,77],[8,76],[12,72]],[[0,74],[8,71]]] },
+  end:{ chords:[C.Dm,C.Bb,C.A,C.Open], lv:{pad:.04,vln:.045,box:.025,bass:0,drone:.035,dirt:.06,pno:.75}, song:null, vln:[[69],[70],[69,68],[62]],
+    pch:[{b:50,n:[57]},{b:46,n:[58]},{b:45,n:[61]},{b:50,n:[57,62]}],     // 最後だけ長調
+    pno:[[[0,74],[8,72]],[[0,74],[8,70]],[[0,69],[8,73]],[[0,74],[8,78]]] }
 };
 const ROLL=[0,1,2,3,2,1,2];
 const BOX_NOTES=[74,77,76,69,73], BOX_EVERY=7;           // 4拍子に7の周期をぶつけ、ずれ続けさせる
 const VERSE_FROM=.15, CHORUS_FROM=.6, SUNG_FLAT=.2;
-const MALE={midi:49,size:1,pan:-.12}, FEMALE={midi:59,size:1.17,pan:.22}, CHILD={midi:66,size:1.38,pan:.5};
+const MALE={midi:49,size:1,pan:-.12}, FEMALE={midi:59,size:1.17,pan:.22};
 const pickSection=(prog,last)=>last?SONG.end:prog>=CHORUS_FROM?SONG.chorus:prog>=VERSE_FROM?SONG.verse:SONG.intro;
 
 function playBar(sec,bar,t,step){
@@ -603,10 +603,10 @@ function playBar(sec,bar,t,step){
   synth.drone(t,len,lv.drone,lv.dirt); synth.strings(t,len,ch.n,lv.pad);
   sec.vln[k].forEach((n,i,a)=>{ const d=len/a.length; synth.violin(t+i*d,d*.98,n,lv.vln,i?a[i-1]:run.vln); run.vln=n; });
   // ピアノ: 右手が歌い、左手はペダルを踏んだまま和音をほどく(裏の不穏な和音とは別に、温かい和音を持つ)
-  const rh=sec.pno[k], pc=sec.pch[k], full=sec===SONG.chorus, pulse=full||sec===SONG.verse?2:4;
+  const rh=sec.pno[k], pc=sec.pch[k], pulse=sec===SONG.chorus?2:sec===SONG.verse?4:8;
   rh.forEach(([q,n],i)=>{ const next=rh[i+1], d=((next?next[0]:STEPS)-q)*step, swell=.82+.18*Math.sin(Math.PI*(q+2)/STEPS);   // 小節の真ん中へ向けてふくらむ
-    synth.piano(t+q*step,n,lv.pno*swell,d+.35); if(full) synth.piano(t+q*step,n-12,lv.pno*.5*swell,d+.35); });
-  synth.piano(t,pc.b,lv.pno*.62,len); if(full) synth.piano(t,pc.b+12,lv.pno*.4,len);
+    synth.piano(t+q*step,n,lv.pno*swell,d+.25); });
+  synth.piano(t,pc.b,lv.pno*.6,len);
   for(let q=pulse,i=0;q<STEPS;q+=pulse,i++) synth.piano(t+q*step,pc.n[ROLL[i%ROLL.length]%pc.n.length],lv.pno*(q%8?.3:.4),len-q*step+.2);
   if(lv.bass) synth.bass(t,len*.9,ch.b,lv.bass);
   for(let q=0;q<STEPS;q++){ const n=bar*STEPS+q; if(lv.box&&n%BOX_EVERY===0) synth.box(t+q*step,BOX_NOTES[n/BOX_EVERY%BOX_NOTES.length],lv.box); }
@@ -619,14 +619,14 @@ const todo=[];                                     // {t, fn} 少し先の音を
 const LOOKAHEAD=.4, LATE=.05;
 
 // 一行を16分の枠に割り付ける。語頭で針が飛び(同じ音の反復)、語の切れ目に無音の「間」が落ちる
-const SHORT_LINE=8, MIN_BARS=2, END_BARS=4, SILENCE=6;
-function arrange(moras,progress,last){
+const SHORT_LINE=8, MIN_BARS=2, END_BARS=4, SILENCE=6, HUSH_AT=.82;   // HUSH_AT: 全体のどこで「間」を置くか
+function arrange(moras,progress,last,withHush){
   const n=moras.filter(m=>!m.gap).length, unit=last?4:n<=SHORT_LINE?2:1, seq=[], breaks=[];
   let pos=0, word=0;
   moras.forEach((m,i)=>{
     const next=moras[i+1], wordEnd=!next||next.gap;
     if(m.gap){ pos=Math.ceil((pos+.5)/2)*2; breaks.push(seq.length); word=0; return; }
-    if(word===0&&!last&&!m.rest&&Math.random()<progress*.4){   // 針飛び: 語頭の一、二音をくり返す
+    if(word===0&&!last&&!m.rest&&Math.random()<progress*.15){   // 針飛び: 語頭の一、二音をくり返す
       const chunk=moras[i+1]&&!moras[i+1].gap&&Math.random()<.5?[m,moras[i+1]]:[m], k=3+Math.floor(rnd(4));
       for(let a=0;a<k;a++) for(const c of chunk){ seq.push({m:c,pos,len:.5,v:.5+.4*a/k,word:0,skip:true}); pos+=.5; }
       pos=Math.ceil(pos);
@@ -635,7 +635,7 @@ function arrange(moras,progress,last){
     seq.push({m,pos,len,v:word===0?1:.85,word}); pos+=unit*m.len+(wordEnd?1:0); word++;
   });
   let hush=null;                                   // 無音にする区間(枠)
-  if(!last&&progress>.25&&(breaks.length||progress>.5)){
+  if(withHush){
     const at=breaks.length?breaks[Math.floor(rnd(breaks.length))]:seq.length;
     hush={pos:at<seq.length?seq[at].pos:pos,len:SILENCE};
     for(let k=at;k<seq.length;k++) seq[k].pos+=SILENCE;
@@ -655,14 +655,14 @@ function speak(sec,s,t,dur,r,end,songMidi,isLast){
   if(sec===SONG.verse&&r) say(FEMALE,.5,{late:.018});     // ごくわずかに遅れて同じ言葉を言う
   if(sec===SONG.chorus){
     if(!r) say(FEMALE,.6,{late:.018});
-    else { say(CHILD,.3,{late:.03}); if(!s.skip) synth.voice(m,t,dur*.97,songMidi-SUNG_FLAT,.25,.5*vel,{size:1.12,sing:true,from:songMidi-SUNG_FLAT+.6}); }
-    synth.voice(m,t+.04,gate*1.3,0,r?-.6:.6,.3*vel,{whisper:true});
+    else { if(!s.skip) synth.voice(m,t,dur*.97,songMidi-SUNG_FLAT,.25,.5*vel,{size:1.12,sing:true,from:songMidi-SUNG_FLAT+.6}); }
+    if(r) synth.voice(m,t+.04,gate*1.3,0,-.6,.18*vel,{whisper:true});
   }
 }
 function scheduleLine(t0){
   const L=run.lines, idx=run.i, isLast=idx===L.length-1, prog=L.length<2?1:idx/(L.length-1);
   const sc=isLast?FINAL:SCENES[idx%SCENES.length], sec=pickSection(prog,isLast);
-  const {seq,bars,hush,end}=arrange(L[idx],prog,isLast), step=60/run.bpm*BEATS/STEPS, id=run;
+  const {seq,bars,hush,end}=arrange(L[idx],prog,isLast,idx===Math.min(L.length-2,Math.round((L.length-1)*HUSH_AT))), step=60/run.bpm*BEATS/STEPS, id=run;
   if(run.sec!==sec){ run.sec=sec; run.bar=0; }       // 場面が変わったら進行の頭から
   const at=(tt,fn)=>events.push({t:tt,fn,id}), play=(tt,fn)=>todo.push({t:tt,fn,id});
   at(t0,()=>setScene(sc));
@@ -679,12 +679,13 @@ function scheduleLine(t0){
     });
     // 言い終えた余白で、いまの言葉のリズムをタブラだけがなぞる
     const echo=seq.filter(s=>!s.skip), from=Math.ceil(end/4)*4, span=echo.length?echo[echo.length-1].pos+2:0;
-    if(!isLast&&span) for(let p=from;p<total;p+=span) echo.forEach(s=>{ const q=p+s.pos; if(q<total){ const t=tr+q*step; play(t,()=>synth.stroke(s.m,t,.4*s.v)); } });
+    if(!isLast&&span) echo.forEach(s=>{ const q=from+s.pos; if(q<total){ const t=tr+q*step; play(t,()=>synth.stroke(s.m,t,.28*s.v)); } });
     if(hush&&r===reps-1){ const t=tr+hush.pos*step, d=hush.len*step; play(t,()=>synth.cut(t,d)); at(t,()=>{ freezeT=d; }); }
   }
   run.bar+=reps*bars;
   return t0+reps*bars*STEPS*step;
 }
+const GLANCE=.1;
 function onMora(m,first){
   multiply();
   const sp=people[1];
@@ -692,7 +693,7 @@ function onMora(m,first){
   sp.hv=4.2; sp.hop=Math.max(sp.hop,.01);
   const share=m.v==='a'||m.v==='o'?.5:.2;
   for(let i=2;i<people.length;i++) if(Math.random()<share){ people[i].hv=rnd(1.5,4); people[i].hop=Math.max(people[i].hop,.01); }
-  if(first) for(const p of people) if(Math.random()<.6) p.lookT=rnd(.4,1.1);   // 一斉に振り向く
+  if(first) for(const p of people) if(Math.random()<GLANCE) p.lookT=rnd(.4,1.1);   // 何人かが、ふとこちらを見る
 }
 function pumpEvents(){
   if(!run) return;
