@@ -38,6 +38,7 @@
     <button id="go" type="submit" style="width:100%">はじめる</button>
     <label>はやさ <input id="bpm" type="range" min="50" max="110" value="75"></label>
     <label>あらさ <input id="pix" type="range" min="1" max="6" value="2"></label>
+    <label>手ブレ <input id="shake" type="range" min="0" max="2" step="0.1" value="1"></label>
   </div>
   <p id="hint">画面を押すと人が集まる。Hキーでこの枠を隠す、Escで止める。</p>
 </form>
@@ -263,13 +264,40 @@ const SCENES=[
 ];
 const FINAL={form:'pair', n:2, h:8.5};
 const CLOSE=.8;                                  // カメラの寄り具合
+// 魚眼: LENS_RATE=使う場面の割合, LENS_ROUND=うち黒縁の円形, LENS_NEAR=近づく割合, LENS_HALF=画角の半分(rad), LENS_SS=下絵の倍率
+const LENS_RATE=.35, LENS_ROUND=.4, LENS_NEAR={full:.36,round:.27}, LENS_HALF=1.25, LENS_SS=1.6, LENS_SS_ROUND=2.1;
+let gather=false;                                // 「間」の前に、散った群衆がゆるく集まる
+let lens=null;                                   // null | 'full' | 'round'
+// カメラが人の頭より低くならない高さ、描くのをやめる近さ
+const FLOOR={lens:4.6,plain:4}, NEAR={lens:1.6,plain:.5};
+const camFloor=h=>Math.max(h,lens?FLOOR.lens:FLOOR.plain);
+const reach=()=>lens?LENS_NEAR[lens]:CLOSE;
+
+// 手ブレ: 周期のずれた波を重ねた揺れ。値は画面の高さの半分に対する割合
+const SHAKE={ drift:.045, tremor:.010, roll:.022, zoom:.014, jolt:.085, decay:5 };
+const CALM=matchMedia('(prefers-reduced-motion: reduce)').matches?.2:1;
+let shakeAmt=1, shakeT=rnd(100);
+const shake={x:0,y:0,roll:0,zoom:1,jx:0,jy:0,jr:0};
+const sway=(t,k)=>.5*Math.sin(t*1.13+k*1.7)+.3*Math.sin(t*1.97+k*3.1)+.2*Math.sin(t*3.31+k*5.3);
+const tremble=(t,k)=>.6*Math.sin(t*23.1+k*2.3)+.4*Math.sin(t*36.7+k*4.1);
+function jolt(a){ const an=rnd(TAU); shake.jx=Math.cos(an)*SHAKE.jolt*a; shake.jy=Math.sin(an)*SHAKE.jolt*a; shake.jr=rnd(-.03,.03)*a; }   // 構え直し
+function stepShake(dt){
+  shakeT+=dt; const k=shakeAmt*CALM, d=Math.exp(-dt*SHAKE.decay), wob=Math.cos(shakeT*19);
+  shake.jx*=d; shake.jy*=d; shake.jr*=d;
+  const burst=.35+.65*Math.max(0,sway(shakeT*.7,9));   // 震えは強まったり弱まったりする
+  shake.x=k*(SHAKE.drift*sway(shakeT,1)+SHAKE.tremor*burst*tremble(shakeT,1)+shake.jx*wob);
+  shake.y=k*(SHAKE.drift*.8*sway(shakeT,2)+SHAKE.tremor*burst*tremble(shakeT,2)+shake.jy*wob);
+  shake.roll=k*(SHAKE.roll*sway(shakeT*.8,3)+shake.jr*wob); shake.zoom=1+k*SHAKE.zoom*sway(shakeT*.6,4);
+}
 let scene=SCENES[0], sceneT=0, night=false, callPt=null, callT=0, simT=0;
 const cam={x:0,z:0,h:13,th:13};
 const glyphs=[];
 
-function setScene(sc){
-  scene=sc; sceneT=0; cam.th=sc.h*CLOSE;
-  cam.h=cam.th*rnd(.72,.9);                        // カットで寄り、ゆっくり引く
+function setScene(sc,random=false){
+  lens=random&&sc!==FINAL&&Math.random()<LENS_RATE?(Math.random()<LENS_ROUND?'round':'full'):null;
+  jolt(1); gather=false;
+  scene=sc; sceneT=0; cam.th=camFloor(sc.h*reach());
+  cam.h=camFloor(cam.th*rnd(.72,.9));                        // カットで寄り、ゆっくり引く
   night=!!sc.night; document.body.classList.toggle('night',night);
   if(sc.n<people.length) people.length=Math.max(2,sc.n);   // 減るときは一瞬で消える
 }
@@ -304,8 +332,9 @@ function target(i,p,n){
   }
 }
 
-const CELL=1, grid=new Map(), STRIDE=5, MAX_CADENCE=24, MOVING=.3;
+const CELL=1, grid=new Map(), STRIDE=5, MAX_CADENCE=24, MOVING=.3, GATHER_MIN=2, GATHER_BAND=6;
 function step(dt){
+  stepShake(dt);                                   // 「間」でも撮影者だけは揺れる
   if(freezeT>0){                                   // 無音の「間」: 全員が止まり、こちらを見る
     freezeT-=dt; for(const p of people){ p.head=0; p.look=1; } return;
   }
@@ -323,8 +352,8 @@ function step(dt){
       const s=Math.min(d*3,8*p.sp); if(d>.05){ tx=dx/d*s; tz=dz/d*s; } want=tg[2]; up=tg[3]; snap=d<.6; }
     else if(scene.form==='flow'){ const dir=i%7===0?-1:1; tx=dir*2.6*p.sp; const lane=((p.seed*7.31)%1-.5)*R.z; tz=(lane+Math.sin(p.x*.25+simT*.4)*1.2-p.z)*1.2;
       if(p.x>R.x) p.x=-R.x+rnd(2); else if(p.x<-R.x) p.x=R.x-rnd(2); }
-    else if(scene.form==='scatter'){ const d=Math.hypot(p.x,p.z)||1, s=sceneT<2.2?7:-.8; tx=p.x/d*s+Math.sin(p.seed+simT)*1.2; tz=p.z/d*s+Math.cos(p.seed+simT)*1.2;
-      if(d>R.x*1.1) tx=tz=0; }
+    else if(scene.form==='scatter'){ const d=Math.hypot(p.x,p.z)||1, s=gather?-clamp((d-GATHER_MIN-(p.seed%1)*GATHER_BAND)*1.6,-2,9):sceneT<2.2?7:-.8; tx=p.x/d*s+Math.sin(p.seed+simT)*1.2; tz=p.z/d*s+Math.cos(p.seed+simT)*1.2;
+      if(d>R.x*1.1&&!gather) tx=tz=0; }
     else { const a=p.seed+Math.sin(simT*.5*p.sp+p.seed)*2.2; tx=Math.cos(a)*1.3-p.x*.12; tz=Math.sin(a)*1.3-p.z*.22; }
     // 近い人を避ける
     const cx=Math.floor(p.x/CELL), cz=Math.floor(p.z/CELL), sep=scene.form==='clump'||scene.form==='snake'?.4:.7;
@@ -361,16 +390,47 @@ addEventListener('resize',resize); resize();
 const CP=Math.cos(BODY_PITCH), SP=Math.sin(BODY_PITCH);
 function project(x,y,z){
   const back=cam.h/Math.tan(BODY_PITCH), dx=x-cam.x, dy=y-cam.h, dz=z-cam.z+back;
-  const depth=Math.max(.5,-dy*SP+dz*CP), up=dy*CP+dz*SP;
-  return {x:W/2+F*dx/depth,y:H/2-F*up/depth,s:F/depth,depth};
+  const raw=-dy*SP+dz*CP, depth=Math.max(.5,raw), up=dy*CP+dz*SP;
+  const f=view.F*shake.zoom, px=f*dx/depth, py=-f*up/depth, c=Math.cos(shake.roll), n=Math.sin(shake.roll), u=view.H/2;
+  const wide=lens?Math.hypot(1,px/f,py/f):1;       // 広角の端で引き伸ばされる分
+  return {x:view.W/2+px*c-py*n+shake.x*u,y:u+px*n+py*c+shake.y*u,s:f/depth*wide,depth,behind:raw<(lens?NEAR.lens:NEAR.plain)};
 }
-function unproject(px,py){
-  const u=(H/2-py)/F, r=(px-W/2)/F, dirY=-SP+u*CP, dirZ=CP+u*SP;
+function unproject(sx,sy){
+  let x=sx-W/2, y=sy-H/2;
+  if(lens){ const R=Math.hypot(x,y), th=R/lensRadius()*LENS_HALF; if(th>=LENS_HALF) return null; const k=R?Math.tan(th)*lensFocal()/R:0; x*=k; y*=k; }
+  const V=lens?lensView():{W,H,F}, f=V.F*shake.zoom, u=V.H/2, c=Math.cos(shake.roll), n=Math.sin(shake.roll);
+  x-=shake.x*u; y-=shake.y*u; const px=x*c+y*n, py=-x*n+y*c;
+  const a=-py/f, r=px/f, dirY=-SP+a*CP, dirZ=CP+a*SP;
   if(dirY>-.05) return null;
   const t=-cam.h/dirY;
   return {x:cam.x+r*t, z:cam.z-cam.h/Math.tan(BODY_PITCH)+dirZ*t};
 }
-function extent(){ return {x:W/2/F*cam.h/SP*1.5+2, z:H/F*cam.h/SP*1.3}; }
+function extent(){ const V=lens?lensView():{W,H,F}, w=lens?.75:1; return {x:V.W/2/V.F*cam.h/SP*1.5*w+2, z:V.H/V.F*cam.h/SP*1.3*w}; }
+
+/* ---- 魚眼レンズ ---- 広角の下絵を描き、出力の各画素を 角度=半径に比例 の式で引き直す */
+const lensCv=document.createElement('canvas'), lensCtx=lensCv.getContext('2d',{willReadFrequently:true});
+const lensRadius=()=>lens==='round'?H*.60:Math.hypot(W,H)/2;
+const lensFocal=()=>(lens==='round'?H/2*LENS_SS_ROUND:Math.hypot(W,H)/2*LENS_SS)/Math.tan(LENS_HALF);
+const lensView=()=>lens==='round'?{W:Math.ceil(H*LENS_SS_ROUND),H:Math.ceil(H*LENS_SS_ROUND),F:lensFocal()}:{W:Math.ceil(W*LENS_SS),H:Math.ceil(H*LENS_SS),F:lensFocal()};   // 円形は正方形の下絵
+let lut=null, lutKey='', lensOut=null;
+function buildLut(){
+  const key=[W,H,lens].join(); if(key===lutKey) return; lutKey=key;
+  const V=lensView(), R=lensRadius(), f=lensFocal(); lut=new Int32Array(W*H); lensOut=ctx.createImageData(W,H);
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    const dx=x+.5-W/2, dy=y+.5-H/2, d=Math.hypot(dx,dy), th=d/R*LENS_HALF, k=d?Math.tan(Math.min(th,LENS_HALF))*f/d:1;
+    const sx=Math.floor(V.W/2+dx*k), sy=Math.floor(V.H/2+dy*k);
+    lut[y*W+x]=th>LENS_HALF||sx<0||sy<0||sx>=V.W||sy>=V.H?-1:sy*V.W+sx;
+  }
+}
+function drawLens(){
+  view=lensView(); if(lensCv.width!==view.W||lensCv.height!==view.H){ lensCv.width=view.W; lensCv.height=view.H; }
+  lensCtx.imageSmoothingEnabled=false; drawScene(lensCtx); buildLut();
+  const from=new Uint32Array(lensCtx.getImageData(0,0,view.W,view.H).data.buffer), to=new Uint32Array(lensOut.data.buffer), edge=INK.hair;
+  for(let i=0;i<lut.length;i++) to[i]=lut[i]<0?edge:from[lut[i]];
+  ctx.putImageData(lensOut,0,0);
+}
+let view={W:0,H:0,F:0};
+function draw(){ if(lens) drawLens(); else { view={W,H,F}; drawScene(ctx); } }
 
 // 赤い文字も二値化してから置く
 const GLYPH_MIN=11, glyphCache=new Map();
@@ -383,25 +443,25 @@ function glyphSprite(ch,size){
   for(let i=0;i<d.length;i+=4){ d[i+3]=d[i+3]>90?255:0; [d[i],d[i+1],d[i+2]]=COLOR.lip; }
   g.putImageData(im,0,0); glyphCache.set(key,c); return c;
 }
-function draw(){
-  ctx.fillStyle=night?'#000':'#fff'; ctx.fillRect(0,0,W,H);
+function drawScene(g2){
+  g2.fillStyle=night?'#000':'#fff'; g2.fillRect(0,0,view.W,view.H);
   const list=[];
   for(let i=0;i<people.length;i++){ const p=people[i], q=project(p.x,0,p.z);
-    if(q.x<-150||q.x>W+150||q.y<-150||q.y>H+300) continue; q.p=p; q.i=i; list.push(q); }
+    const m=Math.max(150,q.s*2.6); if(q.behind||q.x<-m||q.x>view.W+m||q.y<-m||q.y>view.H+m*1.2) continue; q.p=p; q.i=i; list.push(q); }
   list.sort((a,b)=>b.depth-a.depth);
   for(const q of list){
     const p=q.p, c=CAST[q.i===0?HOT:p.kind], sc=q.s*c.size, k=sc/U, bo=(Math.floor(simT*BOIL_FPS)+q.i)%BOIL;
     const yi=((Math.round(p.yaw/TAU*YAWS)%YAWS)+YAWS)%YAWS, hi=((Math.round(p.head/TAU*HEAD_YAWS)%HEAD_YAWS)+HEAD_YAWS)%HEAD_YAWS;
     const moving=Math.hypot(p.vx,p.vz)>=MOVING, row=moving?((Math.floor(p.ph/TAU*WALKS)%WALKS)+WALKS)%WALKS:POSE_IDLE;
-    ctx.drawImage(SPR.body[c.cloth][bo],yi*BODY.w,row*BODY.h,BODY.w,BODY.h,
+    g2.drawImage(SPR.body[c.cloth][bo],yi*BODY.w,row*BODY.h,BODY.w,BODY.h,
       Math.round(q.x-BODY.ox*k),Math.round(q.y-BODY.oy*k),Math.ceil(BODY.w*k),Math.ceil(BODY.h*k));
     const rad=sc*HEAD_SIZE, lod=rad<HEADS[0].r*1.25?0:rad<HEADS[1].r*1.25?1:2, HEAD=HEADS[lod], hk=rad/HEAD.r, bob=moving?Math.abs(Math.sin(p.ph))*.045:.014*Math.sin(simT*1.4+p.seed);   // 歩く上下動 / 息
     const lean=moving?.06:0, hx=q.x+Math.sin(p.yaw)*lean*sc, hy=q.y-(HEAD_Y+bob)*CP*sc+Math.cos(p.yaw)*lean*SP*sc;
     const tilt=Math.min(PITCHES.length-1,Math.floor(p.look*PITCHES.length));
-    ctx.drawImage(SPR.head[c.hair][tilt][lod][bo],hi*HEAD.w,0,HEAD.w,HEAD.h,Math.round(hx-HEAD.w/2*hk),Math.round(hy-HEAD.h/2*hk),Math.ceil(HEAD.w*hk),Math.ceil(HEAD.h*hk));
+    g2.drawImage(SPR.head[c.hair][tilt][lod][bo],hi*HEAD.w,0,HEAD.w,HEAD.h,Math.round(hx-HEAD.w/2*hk),Math.round(hy-HEAD.h/2*hk),Math.ceil(HEAD.w*hk),Math.ceil(HEAD.h*hk));
   }
-  for(const g of glyphs){ const q=project(g.x,g.y,g.z); if(g.life-g.age<.3&&Math.floor(g.age*16)%2) continue;
-    const c=glyphSprite(g.ch,Math.round(Math.max(GLYPH_MIN,q.s*g.size))); ctx.drawImage(c,Math.round(q.x-c.width/2),Math.round(q.y-c.height/2)); }
+  for(const g of glyphs){ const q=project(g.x,g.y,g.z); if(q.behind||g.life-g.age<.3&&Math.floor(g.age*16)%2) continue;
+    const c=glyphSprite(g.ch,Math.round(Math.max(GLYPH_MIN,q.s*g.size))); g2.drawImage(c,Math.round(q.x-c.width/2),Math.round(q.y-c.height/2)); }
 }
 
 let last=performance.now(), acc=0;
@@ -662,7 +722,7 @@ const todo=[];                                     // {t, fn} 少し先の音を
 const LOOKAHEAD=.4, LATE=.05;
 
 // 一行を16分の枠に割り付ける。語頭で針が飛び(同じ音の反復)、語の切れ目に無音の「間」が落ちる
-const SHORT_LINE=8, MIN_BARS=2, END_BARS=4, SILENCE=6, HUSH_AT=.82, HUSH_WIDE=1.15;   // HUSH_AT: 全体のどこで「間」を置くか
+const SHORT_LINE=8, MIN_BARS=2, END_BARS=4, SILENCE=6, HUSH_AT=.82, HUSH_NEAR=.56, HUSH_FLOOR=6, HUSH_GATHER=4.5;   // HUSH_NEAR: 「間」のカメラの近さ / HUSH_GATHER: 何秒前から集まるか   // HUSH_AT: 全体のどこで「間」を置くか
 function arrange(moras,progress,last,withHush){
   const n=moras.filter(m=>!m.gap).length, unit=last?4:n<=SHORT_LINE?2:1, seq=[], breaks=[];
   let pos=0, word=0;
@@ -708,11 +768,11 @@ function scheduleLine(t0){
   const {seq,bars,hush,end}=arrange(L[idx],prog,isLast,idx===Math.min(L.length-2,Math.round((L.length-1)*HUSH_AT))), step=60/run.bpm*BEATS/STEPS, id=run;
   if(run.sec!==sec){ run.sec=sec; run.bar=0; }       // 場面が変わったら進行の頭から
   const at=(tt,fn)=>events.push({t:tt,fn,id}), play=(tt,fn)=>todo.push({t:tt,fn,id});
-  at(t0,()=>setScene(sc));
+  at(t0,()=>setScene(sc,true));
   const reps=!isLast&&prog>.25?2:1;
   for(let r=0;r<reps;r++){
     const tr=t0+r*bars*STEPS*step, bar0=run.bar+r*bars, total=bars*STEPS;
-    if(r) at(tr,()=>{ cam.h=sc.h*CLOSE*rnd(.45,.6); });    // くり返しの頭で寄りにカット
+    if(r) at(tr,()=>{ cam.h=camFloor(sc.h*reach()*rnd(.45,.6)); jolt(1.3); });    // くり返しの頭で寄りにカット
     for(let b=0;b<bars;b++){ const tb=tr+b*STEPS*step; play(tb,()=>playBar(sec,bar0+b,tb,step)); }
     seq.forEach((s,k)=>{
       const t=tr+s.pos*step, dur=s.len*step, m=s.m;
@@ -723,7 +783,7 @@ function scheduleLine(t0){
     // 言い終えた余白で、いまの言葉のリズムをタブラだけがなぞる
     const echo=seq.filter(s=>!s.skip), from=Math.ceil(end/4)*4, span=echo.length?echo[echo.length-1].pos+2:0;
     if(!isLast&&span) echo.forEach(s=>{ const q=from+s.pos; if(q<total){ const t=tr+q*step; play(t,()=>synth.stroke(s.m,t,.28*s.v)); } });
-    if(hush&&r===reps-1){ const t=tr+hush.pos*step, d=hush.len*step; play(t,()=>synth.cut(t,d)); at(t,()=>{ freezeT=d; cam.h=Math.max(cam.h,sc.h*HUSH_WIDE); cam.x=cam.z=0; }); }   // 全員が見えるよう引く
+    if(hush&&r===reps-1){ const t=tr+hush.pos*step, d=hush.len*step; play(t,()=>synth.cut(t,d)); at(Math.max(t0,t-HUSH_GATHER),()=>{ gather=true; }); at(t,()=>{ freezeT=d; cam.h=Math.max(HUSH_FLOOR,sc.h*HUSH_NEAR*(lens?LENS_NEAR[lens]/CLOSE:1)); cam.x=cam.z=0; }); }   // 近くに集まった顔が見える距離で止める
   }
   run.bar+=reps*bars;
   return t0+reps*bars*STEPS*step;
@@ -762,6 +822,7 @@ function load(){ try{ return localStorage.getItem('ichion')||DEFAULT_TEXT; }catc
 $('text').value=load();
 $('text').addEventListener('input',()=>{ try{ localStorage.setItem('ichion',$('text').value); }catch{ /* 保存できなくても動作は続ける */ } });
 $('bpm').addEventListener('input',()=>{ if(run) run.bpm=+$('bpm').value; });
+$('shake').addEventListener('input',()=>{ shakeAmt=+$('shake').value; });
 $('pix').addEventListener('input',()=>{ PIX=+$('pix').value; resize(); draw(); });
 $('panel').addEventListener('submit',e=>{ e.preventDefault(); if(run) stop(); else start(); });
 addEventListener('keydown',e=>{ if(e.key==='Escape') stop(); else if(e.key.toLowerCase()==='h'&&e.target.tagName!=='TEXTAREA') $('panel').hidden=!$('panel').hidden; });
